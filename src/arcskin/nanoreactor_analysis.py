@@ -31,6 +31,7 @@ from arcskin.spin import DEFAULT_MODEL, get_calculator, ground_mult, set_state
 
 from rdkit import Chem, DataStructs
 from rdkit.Chem import rdFingerprintGenerator
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from rdkit import rdBase
 
 rdBase.DisableLog("rdApp.error")
