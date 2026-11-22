@@ -484,7 +484,32 @@ def _init_worker(model, threads=1):
 
 
 def _neb_worker(k, v, opts):
-    return k, neb_pathway(v, _worker_calc, **opts)
+    try:
+        return k, neb_pathway(v, _worker_calc, **opts)
+    except Exception as e:  # report it; don't take the other pathways down
+        return k, failed_record(v, e)
+
+
+def _without_calc(v):
+    v = dict(v)
+    for side in ("reactants", "products"):
+        if hasattr(v.get(side), "copy"):
+            v[side] = v[side].copy()  # Atoms.copy() drops the calculator
+    return v
+
+
+def failed_record(v, err):
+    """Result record for a pathway whose NEB raised: sane=False,
+    kind='failed', the error in `reason`, no energies. The other pathways
+    carry on."""
+    msg = f"NEB failed: {type(err).__name__}: {err}".strip()
+    print(f"  {' + '.join(v['overall']['reactants'])} -> "
+          f"{' + '.join(v['overall']['products'])}: {msg}")
+    return {"nebfit": {}, "images": [], "E": [], "Ea": np.nan, "dE": np.nan,
+            "overall": v["overall"], "sane": False, "kind": "failed", "reason": msg,
+            "path_length": np.nan, "mult": None, "spin_allowed": True,
+            "spin_envelope": None, "image_mults": None, "freq": None,
+            "band_flags": [msg]}
 
 
 def run_all(
@@ -548,14 +573,23 @@ def run_all(
         with ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"),
                                  initializer=_init_worker,
                                  initargs=(model, threads_per_proc)) as ex:
-            futs = [ex.submit(_neb_worker, k, v, opts) for k, v in items]
+            # send copies without calculators (an attached calculator can't
+            # be pickled; each worker has its own)
+            futs = [ex.submit(_neb_worker, k, _without_calc(v), opts) for k, v in items]
             for fut in tqdm.tqdm(as_completed(futs), total=len(futs)):
-                k, rec = fut.result()
+                try:
+                    k, rec = fut.result()
+                except Exception as e:  # the worker process itself died
+                    k = items[futs.index(fut)][0]
+                    rec = failed_record(dict(items)[k], e)
                 results[k] = rec
     else:
         for k, v in tqdm.tqdm(items):
-            results[k] = neb_pathway(v, calc, trajectory=trajectory, logfile=logfile,
-                                     **opts)
+            try:
+                results[k] = neb_pathway(v, calc, trajectory=trajectory,
+                                         logfile=logfile, **opts)
+            except Exception as e:  # skip this pathway, keep going
+                results[k] = failed_record(v, e)
 
     results = determine_best(results)
 

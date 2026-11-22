@@ -316,7 +316,8 @@ def neb_records(args, paths):
     freq = getattr(args, "freq", True)
     table([(r["pathway"], fmt_rxn(r["reactants"], r["products"]),
             fnum(r["Ea"]), fnum(r["dE"]), r.get("mult"),
-            "weak" if weak_complex(r, WEAK_MAX) is not None else bool(r["sane"]),
+            "failed" if r.get("kind") == "failed"
+            else "weak" if weak_complex(r, WEAK_MAX) is not None else bool(r["sane"]),
             kind_label(r), fnum(r.get("Ea_iso")))
            + ((freq_label(r.get("freq")),) if freq else ())
            + ("; ".join(x for x in [weak_note(r) or r.get("reason") or ""]
