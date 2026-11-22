@@ -30,11 +30,25 @@ THRESHOLD = 50.0
 
 def hessian(atoms, calc, delta=0.01):
     """Cartesian Hessian (eV/Å^2) by central differences of the forces."""
+    from arcskin.spin import BandCalculator, can_batch
+
+    if not hasattr(calc, "prefetch") and can_batch(calc):
+        calc = BandCalculator(calc, [int(atoms.info.get("mult", 1))])
     a = atoms.copy()
     a.info.update(atoms.info)
     a.calc = calc
     x0 = a.get_positions()
     n = len(a)
+    if hasattr(calc, "prefetch"):  # all 6N displaced structures in one call
+        disp = []
+        for i in range(n):
+            for k in range(3):
+                for sgn in (1, -1):
+                    b = a.copy()
+                    b.info.update(a.info)
+                    b.positions[i, k] += sgn * delta
+                    disp.append(b)
+        calc.prefetch(disp)
     H = np.zeros((3 * n, 3 * n))
     for i in range(n):
         for k in range(3):

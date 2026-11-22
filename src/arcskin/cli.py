@@ -309,7 +309,8 @@ def neb_records(args, paths):
     ranking = run_all(endpoints, n_images=args.n_images, climb=True, fmax=args.fmax,
                       model=args.model, separate_products=args.separate_products,
                       spin_envelope=getattr(args, "spin_envelope", True),
-                      freq=getattr(args, "freq", True))
+                      freq=getattr(args, "freq", True),
+                      n_procs=getattr(args, "n_cpus", 1))
     ranking = ranking.reset_index(names="pathway")
     new = ranking.to_dict("records")
     freq = getattr(args, "freq", True)

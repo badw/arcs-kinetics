@@ -190,3 +190,86 @@ class SpinEnvelope(Calculator):
                 best = (e, a.get_forces().copy(), m)
         e, f, self.mult = best
         self.results = {"energy": e, "free_energy": e, "forces": f}
+
+
+def batch_eval(calc, positions, numbers, charge, mults):
+    """AIMNet2 energies (B,) and forces (B, N, 3) of B structures with the same
+    atoms, in ONE model call (each with its own multiplicity). The per-call
+    overhead (~6 ms) dominates for small molecules, so a NEB band of 13 images
+    costs about as much as one image this way."""
+    import torch
+
+    base = calc.base_calc
+    dev = base.device
+    B = len(positions)
+    data = {
+        "coord": torch.tensor(np.asarray(positions), dtype=torch.float32, device=dev),
+        "numbers": torch.tensor(np.tile(np.asarray(numbers), (B, 1)), dtype=torch.int64,
+                                device=dev),
+        "charge": torch.full((B,), float(charge), dtype=torch.float32, device=dev),
+        "mult": torch.tensor(np.asarray(mults, float), dtype=torch.float32, device=dev),
+    }
+    res = base(data, forces=True, stress=False,
+               validate_species=getattr(calc, "validate_species", True))
+    e = res["energy"].detach().cpu().numpy().reshape(B).astype(float)
+    f = res["forces"].detach().cpu().numpy().reshape(B, -1, 3).astype(float)
+    return e, f
+
+
+def can_batch(calc):
+    return hasattr(calc, "base_calc") and hasattr(calc.base_calc, "device")
+
+
+class BandCalculator(Calculator):
+    """Batched AIMNet2 calculator for NEB bands (and other sets of structures).
+
+    prefetch(list_of_atoms) evaluates every structure not yet seen in one
+    model call, at each multiplicity in `mults`, keeping the lowest (one mult
+    = a fixed spin state; two = the spin envelope of SpinEnvelope, plain min).
+    Ordinary ASE calls are then served from that cache (or evaluated on the
+    spot, still batched over the mults). `mult` is the state of the last
+    structure returned. Structures carry their charge in atoms.info."""
+
+    implemented_properties = ["energy", "free_energy", "forces"]
+
+    def __init__(self, base, mults, max_cache=2000):
+        super().__init__()
+        self.base, self.mults, self.mult = base, list(mults), None
+        self._cache, self.max_cache = {}, max_cache
+
+    @staticmethod
+    def _key(atoms):
+        return (atoms.numbers.tobytes(), atoms.positions.tobytes(),
+                int(atoms.info.get("charge", 0)))
+
+    def prefetch(self, images):
+        todo, seen = [], set()
+        for a in images:
+            k = self._key(a)
+            if k not in self._cache and k not in seen:
+                seen.add(k)
+                todo.append(a)
+        if not todo:
+            return
+        if len(self._cache) + len(todo) > self.max_cache:
+            self._cache.clear()
+        groups = {}
+        for a in todo:  # one call per composition / charge
+            groups.setdefault((a.numbers.tobytes(), int(a.info.get("charge", 0))),
+                              []).append(a)
+        nm = len(self.mults)
+        for (_, charge), grp in groups.items():
+            pos = [a.positions for a in grp for _ in self.mults]
+            ms = [m for _ in grp for m in self.mults]
+            e, f = batch_eval(self.base, pos, grp[0].numbers, charge, ms)
+            for i, a in enumerate(grp):
+                j = i * nm + int(np.argmin(e[i * nm:(i + 1) * nm]))
+                self._cache[self._key(a)] = (float(e[j]), f[j], ms[j])
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        k = self._key(self.atoms)
+        if k not in self._cache:
+            self.prefetch([self.atoms])
+        e, f, self.mult = self._cache[k]
+        self.results = {"energy": e, "free_energy": e, "forces": f.copy()}

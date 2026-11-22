@@ -16,7 +16,8 @@ from arcskin.check_endpoints import expected_bonds, geometry_bonds
 from arcskin.freq import (check as freq_check, fmt as fmt_freq, label_fragments,
                           make_minimum)
 from arcskin.make_neb_endpoints import _kabsch
-from arcskin.spin import (DEFAULT_MODEL, SpinEnvelope, envelope_mults,
+from arcskin.spin import (DEFAULT_MODEL, BandCalculator, SpinEnvelope, can_batch,
+                          envelope_mults,
                           fragment_mults, fragments, get_calculator, is_nse,
                           set_state, system_mult)
 
@@ -190,6 +191,18 @@ def endpoint_fragments(reac, reactant_smiles):
     return fragments(len(reac), exp_r), fragments(len(reac), exp_p)
 
 
+class BatchedNEB(NEB):
+    """NEB that hands all images to a batching calculator (one with
+    `prefetch`, e.g. spin.BandCalculator) before the usual per-image loop, so
+    each optimisation step costs one model call instead of one per image."""
+
+    def get_forces(self):
+        calc = self.images[1].calc if len(self.images) > 2 else None
+        if hasattr(calc, "prefetch"):
+            calc.prefetch(self.images)
+        return super().get_forces()
+
+
 def run_neb(
     reac,
     prod,
@@ -213,7 +226,7 @@ def run_neb(
     shared = not (callable(calc) and not hasattr(calc, "get_potential_energy"))
     for im in images:
         im.calc = calc
-    neb = NEB(
+    neb = BatchedNEB(
         images, climb=False, allow_shared_calculator=shared, method="improvedtangent"
     )
     neb.interpolate(method=method)
@@ -227,6 +240,8 @@ def run_neb(
         warnings.warn(f"NEB not converged to fmax={fmax} in {steps} steps")
     if stats is not None:
         stats["converged"] = bool(converged)
+    if hasattr(calc, "prefetch"):
+        calc.prefetch(images)
     for im in images:  # keep energy/forces with each image (for trajectories.json)
         im.info["energy"] = float(im.get_potential_energy())
         im.set_array("forces", np.array(im.get_forces()))
@@ -318,6 +333,160 @@ def determine_best(results):
     return ranking
 
 
+def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
+                trajectory=None, logfile=None, separate_products=True,
+                spin_envelope=True, freq=False, freq_threshold=50.0, batch=True):
+    """Endpoint relaxation, NEB and checks for ONE pathway (see run_all);
+    returns its result record."""
+    reactants, products = v["reactants"], v["products"]
+    charge = int(reactants.info.get("charge", 0))
+    fr_r, fr_p = endpoint_fragments(reactants, v["overall"]["reactants"])
+    if fr_r is None:
+        fr_r = fr_p = [list(range(len(reactants)))]
+    if charge == 0:
+        m_r = fragment_mults(reactants, fr_r, calc)
+        m_p = fragment_mults(products, fr_p, calc)
+        mult, spin_ok = system_mult(m_r, m_p)
+    else:  # charged: no per-fragment charges known, use lowest spin
+        m_r = m_p = None
+        mult, spin_ok = None, True
+    set_state(reactants, charge, mult)
+    set_state(products, charge, mult)
+    mult = reactants.info["mult"]
+
+    env = None
+    if (spin_envelope and m_r is not None and is_nse(calc)
+            and needs_envelope(m_r, m_p, mult, spin_ok)):
+        env = envelope_mults(m_r, m_p)
+        if len(env) < 2:
+            env = None
+    if batch and can_batch(calc):  # all images (and both states) in one call
+        band_calc = BandCalculator(calc, env or [mult])
+    elif env:
+        band_calc = SpinEnvelope(calc, env)
+    else:
+        band_calc = calc
+    # relax the reactant end on the same spin treatment as the band: two
+    # radicals side by side relaxed on the closed-shell singlet end up
+    # wherever the starting geometry sends them (so e.g. O=[N+][O-] and
+    # [O]N=O gave different "reactant" energies and Ea 0.45-5.7 eV for the
+    # same NO2 + NO2 step)
+    reactants = relax(reactants, band_calc)
+    if separate_products and m_p is not None:
+        products = relax_fragments(products, fr_p, m_p, calc)
+        set_state(products, charge, mult)  # back to the system's state
+    else:
+        products = relax(products, band_calc)
+    pushed = []
+    if freq and m_r is not None:
+        # make every end molecule a true minimum before the band is run
+        for side, atoms, frags, mults in (("reactants", reactants, fr_r, m_r),
+                                          ("products", products, fr_p, m_p)):
+            names = label_fragments(atoms, frags, v["overall"][side])
+            for i, idx in enumerate(frags):
+                sub = atoms[idx]
+                set_state(sub, charge if len(frags) == 1 else 0,
+                          mult if len(frags) == 1 else mults[i])
+                _, n = make_minimum(sub, calc, freq_threshold)
+                if n:
+                    atoms.positions[idx] = _kabsch(sub.positions,
+                                                   atoms.positions[idx])[0]
+                    pushed.append(f"{names[i]} ({side[:-1]})")
+        if pushed and len(fr_r) > 1:
+            reactants = relax(reactants, band_calc)  # complex around the new shapes
+        set_state(reactants, charge, mult)
+        set_state(products, charge, mult)
+    stats = {}
+    images, E, Ea, dE = run_neb(
+        reactants,
+        products,
+        band_calc,
+        n_images=n_images,
+        fmax=fmax,
+        climb=climb,
+        steps=steps,
+        trajectory=trajectory,
+        logfile=logfile,
+        stats=stats,
+    )
+    fit = forcecurve.fit_images(images)
+    path_length = float(np.max(fit.path))
+    sane, kind, reason = diagnose(
+        reactants, products, v["overall"]["reactants"], path_length
+    )
+    image_mults = None
+    if env:
+        image_mults = []
+        for im in images:  # which state each image ended up on
+            band_calc.get_potential_energy(im)
+            image_mults.append(band_calc.mult)
+            im.info["band_mult"] = band_calc.mult
+    band = analyse_band(images, E, fit.path, image_mults, stats.get("converged"),
+                        v["overall"])
+    fix = no_interior_barrier(E, v["overall"].get("diff"), kind)
+    if fix is not None:
+        Ea, dE, note = fix
+        band["Ea_iso"], band["Ea_rev_iso"] = Ea, max(-dE, 0.0)
+        reason = (reason + "; " if reason else "") + note
+    if not spin_ok:
+        reason = (reason + "; " if reason else "") + (
+            f"spin-forbidden: reactant spins {m_r} can't couple to the "
+            f"same total as product spins {m_p} (run at mult {mult})")
+    freq_res = None
+    if freq:
+        freq_res = freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult,
+                               calc, band_calc, v["overall"], freq_threshold)
+        freq_res["pushed_off_saddle"] = pushed
+        bad = [f"{w} {x['smiles']} ({fmt_freq(x)})"
+               for w in ("reactants", "products") for x in freq_res[w]
+               if x["n_imag"]]
+        if bad:
+            sane = False
+            reason = (reason + "; " if reason else "") + (
+                "not a minimum: " + ", ".join(bad))
+    if kind == "barrierless" and "diff" in v["overall"]:
+        # both NEB endpoints are the product, so the band's dE is 0 by
+        # construction; use the isolated-species reaction energy instead
+        dE = float(v["overall"]["diff"])
+        reason += f"; dE from isolated species ({dE:.3f} eV)"
+
+    return {
+        "nebfit": fit._asdict(),
+        "images": [img.todict() for img in images],
+        "E": E,
+        "Ea": Ea,
+        "dE": dE,
+        "overall": v["overall"],
+        "sane": sane,
+        "kind": kind,
+        "reason": reason,
+        "path_length": path_length,
+        "mult": mult,
+        "spin_allowed": spin_ok,
+        "spin_envelope": env,
+        "image_mults": image_mults,
+        "freq": freq_res,
+        **band,
+    }
+
+
+_worker_calc = None
+
+
+def _init_worker(model, threads=1):
+    """Worker process: its own calculator, few threads (for small molecules one
+    thread is fastest; the per-call overhead dominates)."""
+    global _worker_calc
+    import torch
+
+    torch.set_num_threads(max(1, int(threads)))
+    _worker_calc = get_calculator(model or DEFAULT_MODEL)
+
+
+def _neb_worker(k, v, opts):
+    return k, neb_pathway(v, _worker_calc, **opts)
+
+
 def run_all(
     endpoints_dict: dict,
     calculator=None,
@@ -332,8 +501,17 @@ def run_all(
     spin_envelope=True,
     freq=False,
     freq_threshold=50.0,
+    batch=True,
+    n_procs=1,
+    threads_per_proc=1,
 ):
     """NEB every pathway in endpoints_dict.
+
+    batch: evaluate all images of the band (and both spin states, if used) in
+    one AIMNet2 call per step (~10x faster than one call per image; same
+    numbers). n_procs: run up to this many pathways at once, each in its own
+    process (own calculator, threads_per_proc torch threads); needs the default
+    calculator (calculator=None).
 
     model: AIMNet2 model when no calculator is given (default aimnet2nse).
     Spin: each molecule gets its ground multiplicity; the NEB runs at the lowest
@@ -357,133 +535,27 @@ def run_all(
         calc = calculator
     results = {}
 
-    for k, v in tqdm.tqdm(endpoints_dict.items()):
-        reactants, products = v["reactants"], v["products"]
-        charge = int(reactants.info.get("charge", 0))
-        fr_r, fr_p = endpoint_fragments(reactants, v["overall"]["reactants"])
-        if fr_r is None:
-            fr_r = fr_p = [list(range(len(reactants)))]
-        if charge == 0:
-            m_r = fragment_mults(reactants, fr_r, calc)
-            m_p = fragment_mults(products, fr_p, calc)
-            mult, spin_ok = system_mult(m_r, m_p)
-        else:  # charged: no per-fragment charges known, use lowest spin
-            m_r = m_p = None
-            mult, spin_ok = None, True
-        set_state(reactants, charge, mult)
-        set_state(products, charge, mult)
-        mult = reactants.info["mult"]
+    items = list(endpoints_dict.items())
+    opts = dict(n_images=n_images, fmax=fmax, climb=climb, steps=steps,
+                separate_products=separate_products, spin_envelope=spin_envelope,
+                freq=freq, freq_threshold=freq_threshold, batch=batch)
+    n = min(int(n_procs or 1), len(items)) if not calculator else 1
+    if n > 1:  # pathways in parallel, one process (own calculator) each
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor, as_completed
 
-        band_calc, env = calc, None
-        if (spin_envelope and m_r is not None and is_nse(calc)
-                and needs_envelope(m_r, m_p, mult, spin_ok)):
-            env = envelope_mults(m_r, m_p)
-            if len(env) > 1:
-                band_calc = SpinEnvelope(calc, env)
-            else:
-                env = None
-        # relax the reactant end on the same spin treatment as the band: two
-        # radicals side by side relaxed on the closed-shell singlet end up
-        # wherever the starting geometry sends them (so e.g. O=[N+][O-] and
-        # [O]N=O gave different "reactant" energies and Ea 0.45-5.7 eV for the
-        # same NO2 + NO2 step)
-        reactants = relax(reactants, band_calc)
-        if separate_products and m_p is not None:
-            products = relax_fragments(products, fr_p, m_p, calc)
-            set_state(products, charge, mult)  # back to the system's state
-        else:
-            products = relax(products, band_calc)
-        pushed = []
-        if freq and m_r is not None:
-            # make every end molecule a true minimum before the band is run
-            for side, atoms, frags, mults in (("reactants", reactants, fr_r, m_r),
-                                              ("products", products, fr_p, m_p)):
-                names = label_fragments(atoms, frags, v["overall"][side])
-                for i, idx in enumerate(frags):
-                    sub = atoms[idx]
-                    set_state(sub, charge if len(frags) == 1 else 0,
-                              mult if len(frags) == 1 else mults[i])
-                    _, n = make_minimum(sub, calc, freq_threshold)
-                    if n:
-                        atoms.positions[idx] = _kabsch(sub.positions,
-                                                       atoms.positions[idx])[0]
-                        pushed.append(f"{names[i]} ({side[:-1]})")
-            if pushed and len(fr_r) > 1:
-                reactants = relax(reactants, band_calc)  # complex around the new shapes
-            set_state(reactants, charge, mult)
-            set_state(products, charge, mult)
-        stats = {}
-        images, E, Ea, dE = run_neb(
-            reactants,
-            products,
-            band_calc,
-            n_images=n_images,
-            fmax=fmax,
-            climb=climb,
-            steps=steps,
-            trajectory=trajectory,
-            logfile=logfile,
-            stats=stats,
-        )
-        fit = forcecurve.fit_images(images)
-        path_length = float(np.max(fit.path))
-        sane, kind, reason = diagnose(
-            reactants, products, v["overall"]["reactants"], path_length
-        )
-        image_mults = None
-        if env:
-            image_mults = []
-            for im in images:  # which state each image ended up on
-                band_calc.get_potential_energy(im)
-                image_mults.append(band_calc.mult)
-                im.info["band_mult"] = band_calc.mult
-        band = analyse_band(images, E, fit.path, image_mults, stats.get("converged"),
-                            v["overall"])
-        fix = no_interior_barrier(E, v["overall"].get("diff"), kind)
-        if fix is not None:
-            Ea, dE, note = fix
-            band["Ea_iso"], band["Ea_rev_iso"] = Ea, max(-dE, 0.0)
-            reason = (reason + "; " if reason else "") + note
-        if not spin_ok:
-            reason = (reason + "; " if reason else "") + (
-                f"spin-forbidden: reactant spins {m_r} can't couple to the "
-                f"same total as product spins {m_p} (run at mult {mult})")
-        freq_res = None
-        if freq:
-            freq_res = freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult,
-                                   calc, band_calc, v["overall"], freq_threshold)
-            freq_res["pushed_off_saddle"] = pushed
-            bad = [f"{w} {x['smiles']} ({fmt_freq(x)})"
-                   for w in ("reactants", "products") for x in freq_res[w]
-                   if x["n_imag"]]
-            if bad:
-                sane = False
-                reason = (reason + "; " if reason else "") + (
-                    "not a minimum: " + ", ".join(bad))
-        if kind == "barrierless" and "diff" in v["overall"]:
-            # both NEB endpoints are the product, so the band's dE is 0 by
-            # construction; use the isolated-species reaction energy instead
-            dE = float(v["overall"]["diff"])
-            reason += f"; dE from isolated species ({dE:.3f} eV)"
-
-        results[k] = {
-            "nebfit": fit._asdict(),
-            "images": [img.todict() for img in images],
-            "E": E,
-            "Ea": Ea,
-            "dE": dE,
-            "overall": v["overall"],
-            "sane": sane,
-            "kind": kind,
-            "reason": reason,
-            "path_length": path_length,
-            "mult": mult,
-            "spin_allowed": spin_ok,
-            "spin_envelope": env,
-            "image_mults": image_mults,
-            "freq": freq_res,
-            **band,
-        }
+        print(f"running {len(items)} NEB(s) in {n} processes")
+        with ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"),
+                                 initializer=_init_worker,
+                                 initargs=(model, threads_per_proc)) as ex:
+            futs = [ex.submit(_neb_worker, k, v, opts) for k, v in items]
+            for fut in tqdm.tqdm(as_completed(futs), total=len(futs)):
+                k, rec = fut.result()
+                results[k] = rec
+    else:
+        for k, v in tqdm.tqdm(items):
+            results[k] = neb_pathway(v, calc, trajectory=trajectory, logfile=logfile,
+                                     **opts)
 
     results = determine_best(results)
 
