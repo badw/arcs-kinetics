@@ -1,0 +1,76 @@
+1 S + 2 O=O = 1 OS(=O)(=O)O
+2 [O]N=O = 2 [N]=O + 1 O=O
+2 [O]N=O + 1 N#N = 4 [N]=O
+2 [O]N=O = 2 O=O + 1 N#N
+2 O = 1 O=O + 2 [H][H]
+2 [N]=O = 1 O=O + 1 N#N
+1 O=S=O + 1 O=O + 1 [H][H] = 1 OS(=O)(=O)O
+2 O=S=O + 2 O + 1 O=O = 2 OS(=O)(=O)O
+2 O + 4 [N]=O + 3 O=O = 4 O[N+](=O)[O-]
+2 [O]N=O + 1 O=O + 1 [H][H] = 2 O[N+](=O)[O-]
+2 O + 4 [O]N=O + 1 O=O = 4 O[N+](=O)[O-]
+2 O + 5 O=O + 2 N#N = 4 O[N+](=O)[O-]
+3 O=O + 1 N#N + 1 [H][H] = 2 O[N+](=O)[O-]
+2 [N]=O + 2 O=O + 1 [H][H] = 2 O[N+](=O)[O-]
+4 O + 10 [O]N=O = 1 N#N + 8 O[N+](=O)[O-]
+6 O + 1 N#N = 5 [H][H] + 2 O[N+](=O)[O-]
+1 O + 1 [N]=O = 1 [O]N=O + 1 [H][H]
+1 O=S=O + 1 [H][H] = 1 S + 1 O=O
+6 [O]N=O + 2 [H][H] = 1 N#N + 4 O[N+](=O)[O-]
+1 O=S=O + 2 O = 1 [H][H] + 1 OS(=O)(=O)O
+4 O + 1 N#N = 2 [O]N=O + 4 [H][H]
+2 O + 2 [O]N=O = 1 [H][H] + 2 O[N+](=O)[O-]
+1 S + 2 [O]N=O = 1 N#N + 1 OS(=O)(=O)O
+2 O + 1 N#N = 2 [N]=O + 2 [H][H]
+4 O + 2 [N]=O = 3 [H][H] + 2 O[N+](=O)[O-]
+4 [O]N=O + 1 [H][H] = 2 [N]=O + 2 O[N+](=O)[O-]
+4 O=S=O + 4 O = 1 S + 3 OS(=O)(=O)O
+6 [N]=O + 1 [H][H] = 2 N#N + 2 O[N+](=O)[O-]
+1 S + 4 [O]N=O = 4 [N]=O + 1 OS(=O)(=O)O
+1 O=S=O + 3 [H][H] = 1 S + 2 O
+1 O=S=O + 2 O[N+](=O)[O-] = 2 [O]N=O + 1 OS(=O)(=O)O
+1 S + 4 [N]=O = 2 N#N + 1 OS(=O)(=O)O
+2 O=S=O + 2 [H][H] = 1 S + 1 OS(=O)(=O)O
+1 O + 3 [O]N=O = 1 [N]=O + 2 O[N+](=O)[O-]
+2 O + 10 [N]=O = 3 N#N + 4 O[N+](=O)[O-]
+1 S + 4 O = 4 [H][H] + 1 OS(=O)(=O)O
+2 O=S=O + 2 O = 2 S + 3 O=O
+1 O=S=O + 2 O[N+](=O)[O-] = 1 S + 2 [N]=O + 3 O=O
+1 O=S=O + 2 O[N+](=O)[O-] = 1 S + 4 O=O + 1 N#N
+1 O=S=O + 4 O + 6 [O]N=O = 1 S + 6 O[N+](=O)[O-]
+1 O=S=O + 2 O[N+](=O)[O-] = 1 S + 2 [O]N=O + 2 O=O
+1 O=S=O + 1 S + 2 O[N+](=O)[O-] = 1 N#N + 2 OS(=O)(=O)O
+1 O=S=O + 1 O + 1 [O]N=O = 1 [N]=O + 1 OS(=O)(=O)O
+2 O=S=O + 2 O + 2 [N]=O = 1 N#N + 2 OS(=O)(=O)O
+1 O=S=O + 2 O + 2 [N]=O = 1 S + 2 O[N+](=O)[O-]
+1 S + 8 O[N+](=O)[O-] = 4 O + 8 [O]N=O + 1 OS(=O)(=O)O
+3 O=S=O + 1 N#N + 4 [H][H] = 3 S + 2 O[N+](=O)[O-]
+2 O=S=O + 1 N#N + 2 [H][H] = 2 S + 2 [O]N=O
+1 S + 4 O[N+](=O)[O-] = 4 [O]N=O + 2 [H][H] + 1 OS(=O)(=O)O
+1 O=S=O + 2 O[N+](=O)[O-] = 2 [N]=O + 1 O=O + 1 OS(=O)(=O)O
+1 O=S=O + 1 N#N + 2 O[N+](=O)[O-] = 4 [N]=O + 1 OS(=O)(=O)O
+2 O=S=O + 2 [N]=O + 3 [H][H] = 2 S + 2 O[N+](=O)[O-]
+1 O=S=O + 2 [N]=O + 1 [H][H] = 1 S + 2 [O]N=O
+1 O=S=O + 2 [N]=O + 1 [H][H] = 1 N#N + 1 OS(=O)(=O)O
+1 O=S=O + 2 [O]N=O + 1 [H][H] = 2 [N]=O + 1 OS(=O)(=O)O
+4 O=S=O + 4 O + 2 [O]N=O = 1 N#N + 4 OS(=O)(=O)O
+3 S + 4 O[N+](=O)[O-] = 2 N#N + 2 [H][H] + 3 OS(=O)(=O)O
+2 O=S=O + 1 [H][H] + 2 O[N+](=O)[O-] = 2 [N]=O + 2 OS(=O)(=O)O
+2 O=S=O + 2 O + 3 N#N = 2 S + 6 [N]=O
+1 O=S=O + 3 N#N + 2 O[N+](=O)[O-] = 1 S + 8 [N]=O
+5 O=S=O + 8 O + 3 N#N = 5 S + 6 O[N+](=O)[O-]
+1 O=S=O + 2 [O]N=O + 2 [H][H] = 1 S + 2 O[N+](=O)[O-]
+1 O=S=O + 4 [N]=O + 2 O[N+](=O)[O-] = 1 S + 6 [O]N=O
+1 S + 2 O[N+](=O)[O-] = 2 [N]=O + 1 [H][H] + 1 OS(=O)(=O)O
+3 O=S=O + 2 [H][H] + 2 O[N+](=O)[O-] = 1 N#N + 3 OS(=O)(=O)O
+1 O=S=O + 1 N#N + 1 [H][H] = 1 S + 2 [N]=O
+5 O=S=O + 4 O + 2 O[N+](=O)[O-] = 1 N#N + 5 OS(=O)(=O)O
+1 O=S=O + 2 O[N+](=O)[O-] = 2 O=O + 1 N#N + 1 OS(=O)(=O)O
+4 O=S=O + 4 O + 3 N#N = 4 S + 6 [O]N=O
+1 O=S=O + 1 N#N + 2 O[N+](=O)[O-] = 1 S + 4 [O]N=O
+1 O=S=O + 1 O + 3 [N]=O = 1 S + 3 [O]N=O
+2 O=S=O + 2 [O]N=O + 2 [H][H] = 1 N#N + 2 OS(=O)(=O)O
+3 S + 8 O[N+](=O)[O-] = 4 O + 8 [N]=O + 3 OS(=O)(=O)O
+2 O=S=O + 1 S + 4 O[N+](=O)[O-] = 4 [N]=O + 3 OS(=O)(=O)O
+5 S + 8 O[N+](=O)[O-] = 4 O + 4 N#N + 5 OS(=O)(=O)O
+3 O=S=O + 2 O + 2 O[N+](=O)[O-] = 2 [N]=O + 3 OS(=O)(=O)O
