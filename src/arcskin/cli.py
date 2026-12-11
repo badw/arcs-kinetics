@@ -1539,6 +1539,17 @@ def cmd_network(args):
 
         rtargets = sorted(set(reactants) - set(products))
         runs, tried, route, said = 0, set(), None, set()
+        tree_path = os.path.join(directory,
+                                 f"network_{reaction_slug(reactants, products)}.tree.txt")
+        tree = []  # events: generations, proposed steps, decompositions, result
+        tree_opts = (args.max_ea, args.steps, args.ea_tol, use_model, weak_max,
+                     args.reverse, max_reactants)
+
+        def save_tree():
+            try:
+                write_tree(tree_path, db, overall, start, goal, name, tree, tree_opts)
+            except Exception as e:  # never stop a search over the summary file
+                log(f"could not write {tree_path}: {e}")
         while True:
             name = dict(base_name)
             steps = flask_steps(reasonable_steps(db, args.max_ea, args.steps, args.ea_tol,
@@ -1588,6 +1599,7 @@ def cmd_network(args):
                               and not (args.no_termolecular and len(x[2]) > 2)]
                 if props:
                     banner(f"proposed steps from the overall equation: {len(props)}", "-")
+                    tree.append({"type": "proposed", "items": [(r, p) for _, r, p, _ in props]})
                     for _, reac, prod, sig in props:
                         log(f"NEB {fmt_rxn(reac, prod)}")
                         try:
@@ -1606,12 +1618,14 @@ def cmd_network(args):
                             log(f"  Ea={fnum(rec.get('Ea'))} dE={fnum(rec.get('dE'))} "
                                 f"{rec.get('kind')}" + ("" if rec.get("sane")
                                                         else f" ({rec.get('reason')})"))
+                    save_tree()
                     continue  # re-explore with whatever the proposals gave
             if args.decompose != "none":
                 decs = decompositions(db, {**states, **states_b}, start, goal, name,
                                       args.model, steps, args.decompose)
                 if decs:
                     banner(f"decompositions of reachable species: {len(decs)}", "-")
+                    tree.append({"type": "decomposed", "items": [([x], p) for x, p, _ in decs]})
                     for x, prod, sig in decs:
                         log(f"NEB {fmt_rxn([x], prod)}")
                         rec = run_decomposition(args, db, x, prod, sig, directory,
@@ -1620,6 +1634,7 @@ def cmd_network(args):
                             log(f"  Ea={fnum(rec.get('Ea'))} dE={fnum(rec.get('dE'))} "
                                 f"{rec.get('kind')}" + ("" if rec.get("sane")
                                                         else f" ({rec.get('reason')})"))
+                    save_tree()
                     continue  # re-explore with the new unimolecular steps
             fp = flask_pairs(states, depth, goal)
             side = dict.fromkeys(fp, "reactant")
@@ -1680,24 +1695,58 @@ def cmd_network(args):
             fw = [c for c in cands if c[0] == gen and pside(c) != "product"]
             pw = [c for c in cands if c[0] == gen and pside(c) == "product"]
             batch = [c for two in itertools.zip_longest(fw, pw) for c in two if c]
-            banner(f"generation {gen}: {len(batch)} pair(s)"
+            # every pair of this generation, with what happens to it
+            status = run_status(db, None if args.any_model else args.model)
+            order = {tuple(sorted((skeleton(c[1]), skeleton(c[2])))): i
+                     for i, c in enumerate(batch)}
+            gen_pairs = {}
+            for (pa, pb), (g, sk) in fp.items():
+                if g != gen:
+                    continue
+                key2, st = status.get((pa, pb), (None, None))
+                if (pa, pb) in order:
+                    label = "to run"
+                elif st == "complete":
+                    label = "in database"
+                elif st and st.startswith("failed"):
+                    label = "failed before (skipped; --retry-failed)"
+                elif st == "running":
+                    label = "running elsewhere"
+                else:
+                    label = "tried in this search"
+                sd = side.get((pa, pb), "reactant")
+                via = route_to(states_b if sd == "product" else states, sk) \
+                    if sk in (states_b if sd == "product" else states) else []
+                gen_pairs[(pa, pb)] = {
+                    "a": name.get(pa, pa), "b": name.get(pb, pb), "side": sd,
+                    "flask": fmt_flask(sk, name), "status": label,
+                    "key": key2 or reaction_key(name.get(pa, pa), name.get(pb, pb)),
+                    "via": [(fmt_rxn(t["reactants"], t["products"]), t["source"],
+                             t["Ea"]) for t in via]}
+            listing = sorted(gen_pairs.items(),
+                             key=lambda kv: (order.get(kv[0], len(order)), kv[1]["status"]))
+            banner(f"generation {gen}: {len(gen_pairs)} pair(s), {len(batch)} to run"
                    + (f" ({len(fw)} reactant side, {len(pw)} product side)"
                       if args.reverse else ""), "-")
-            for _, a, b, _, sk in batch:
-                k = tuple(sorted((skeleton(a), skeleton(b))))
-                where = ("product side" if side.get(k) == "product"
-                         else "reactant side" if args.reverse else "")
-                if gen > 1:
-                    where = (where + ", " if where else "") + \
-                        f"from flask {fmt_flask(sk, name)}"
-                print(f"  {a} + {b}" + (f"    ({where})" if where else ""))
+            table([(f"{p['a']} + {p['b']}", p["side"], p["status"])
+                   + ((p["flask"],) if gen > 1 else ()) for _, p in listing],
+                  ["pair", "side", "status"] + (["from flask"] if gen > 1 else []))
+            tree.append({"type": "generation", "gen": gen,
+                         "pairs": [p for _, p in listing]})
+            save_tree()
             stop = False
             for i, (_, a, b, key, sk) in enumerate(batch):
                 if runs >= args.max_runs:
                     log(f"reached --max-runs ({args.max_runs}); "
                         f"{len(batch) - i} pair(s) of generation {gen} not run")
+                    for c in batch[i:]:
+                        gp = gen_pairs.get(tuple(sorted((skeleton(c[1]), skeleton(c[2])))))
+                        if gp:
+                            gp["status"] = "not run (--max-runs)"
+                    save_tree()
                     stop = True
                     break
+                gp = gen_pairs.get(tuple(sorted((skeleton(a), skeleton(b))))) or {}
                 runs += 1
                 tried.update({key, pair_skeleton([a, b])})
                 section(f"gen {gen}, run {runs}/{args.max_runs}: {a} + {b}")
@@ -1713,11 +1762,16 @@ def cmd_network(args):
                         run_pair(pargs, db, key, pair_dir, suggest=False)
                 except Exception as e:
                     log(f"FAILED: {e}  (see {pair_dir}/arcskin.log)")
+                    gp["status"] = f"FAILED: {str(e)[:60]}"
+                    save_tree()
                     continue
                 entry = get_entry(db, key)
+                gp.update(status="run", key=key)
+                save_tree()
                 log(f"done -> {pair_dir}/arcskin.log")
                 new = len(reasonable_steps(db, args.max_ea, args.steps, args.ea_tol, use_model, weak_max,
                                             args.reverse, max_reactants)) - n_before
+                os.makedirs(pair_dir, exist_ok=True)
                 with run_log(os.path.join(pair_dir, "arcskin.log")):  # also in the pair log
                     section(f"outcome for the network search ({overall})")
                     print_pair_outcome(db, key, args.max_ea, args.steps, args.ea_tol,
@@ -1726,8 +1780,12 @@ def cmd_network(args):
             if stop:
                 break
 
+        tree.append({"type": "result", "route": route[1] if route else None,
+                     "runs": runs})
+        save_tree()
         banner("result")
         print(f"  finished  : {now()}  ({runs} new pair run(s))")
+        print(f"  tree      : {tree_path}")
         if route is None:
             missing = [t for t in targets if skeleton(t) not in reached]
             if missing:
@@ -1778,6 +1836,114 @@ def cmd_network(args):
                           "needed); --best or more --max-runs may find one")
             networks.upsert(jsanitize(record, strict=False), N.overall == overall)
         print(f"\nlog written to {logfile}")
+
+
+def write_tree(path, db, overall, start, goal, name, events, opts):
+    """Write the search as a tree: each generation's pairs with their status
+    and the steps they gave (usable ones in full, the rest summarised); for
+    later generations, the flask each pair comes from and the steps that
+    reached it, labelled with the generation/pair that found them; proposed
+    steps, decompositions and the final mechanism the same way."""
+    max_ea = opts[0]
+    by_src = {}
+    for st in all_steps(db, *opts):
+        by_src.setdefault(st["source"], []).append(st)
+    found_by = {}  # run key -> "gen N: A + B"
+    for ev in events:
+        if ev["type"] == "generation":
+            for p in ev["pairs"]:
+                found_by.setdefault(p["key"], f"gen {ev['gen']}: {p['a']} + {p['b']}")
+
+    def origin(src):
+        if src in found_by:
+            return found_by[src]
+        if src.startswith("proposed:"):
+            return "proposed step"
+        if src.startswith("decomposed:"):
+            return "decomposition"
+        return f"database run {' + '.join(src.split('.'))}"
+
+    def step_line(st):
+        mark = "✓" if not st["problem"] else "✗"
+        txt = (f"{mark} {fmt_rxn(st['reactants'], st['products'])}   "
+               f"Ea {fnum(st['Ea'])}  dE {fnum(st['dE'])}")
+        if st["direction"] == "reverse":
+            txt += "  (reverse)"
+        if st["kind"].startswith("weak"):
+            txt += f"  ({st['kind']})"
+        return txt
+
+    def steps_of(key, indent):
+        sts = by_src.get(key) or []
+        if not sts:
+            return [f"{indent}└─ (no steps found)"]
+        good = [t for t in sts if not t["problem"]]
+        bad = [t for t in sts if t["problem"]]
+        out = [step_line(t) for t in good]
+        if bad:
+            low = min(bad, key=lambda t: (t["Ea"] is None, t["Ea"] or 0))
+            out.append(f"✗ {len(bad)} not usable (lowest Ea {fnum(low['Ea'])}: "
+                       f"{low['problem'][:60]})")
+        return [f"{indent}{'└─' if i == len(out) - 1 else '├─'} {x}"
+                for i, x in enumerate(out)]
+
+    L = [f"ARCS-Kinetics network: {overall}",
+         f"start flask : {fmt_flask(_fkey(start), name)}",
+         f"goal        : {fmt_flask(_fkey(goal), name)}",
+         f"criteria    : Ea <= {max_ea} eV, steps per run: {opts[1]}",
+         f"updated     : {now()}",
+         "",
+         "✓ usable step   ✗ not usable   steps are listed under the pair run that "
+         "found them", ""]
+    for ev in events:
+        if ev["type"] == "generation":
+            g = ev["gen"]
+            L.append(f"generation {g}" + ("  (pairs of the starting flask)" if g == 1
+                                         else f"  (pairs possible after {g - 1} step(s))"))
+            pairs = ev["pairs"]
+            for i, p in enumerate(pairs):
+                last = i == len(pairs) - 1
+                br, cont = ("└─", "   ") if last else ("├─", "│  ")
+                L.append(f"{br} {p['a']} + {p['b']}    [{p['side']} side · {p['status']}]")
+                if g > 1 and p["via"]:
+                    L.append(f"{cont}   from flask {p['flask']}, reached by:")
+                    for j, (rx, src, ea) in enumerate(p["via"]):
+                        L.append(f"{cont}     {j + 1}. {rx}   Ea {fnum(ea)}   "
+                                 f"<- {origin(src)}")
+                if p["status"] in ("run", "in database") or p["status"].startswith("FAILED"):
+                    L += steps_of(p["key"], cont + "   ")
+            L.append("")
+        elif ev["type"] in ("proposed", "decomposed"):
+            L.append("proposed steps (A + B -> what the overall equation still needs)"
+                     if ev["type"] == "proposed" else "decompositions (X -> A + B)")
+            for i, (r, pr) in enumerate(ev["items"]):
+                sig = proposal_sig(r, pr)
+                doc = db.table("proposals").get(Query().sig == sig) or {}
+                rec = doc.get("neb") or {}
+                st = [t for k, ts in by_src.items() if k.endswith(doc.get("key", "\0"))
+                      for t in ts if t["direction"] == "forward"]
+                mark = "✓" if st and not st[0]["problem"] else "✗"
+                why = "" if mark == "✓" else (f"  ({st[0]['problem'][:50]})" if st else
+                                              "  (failed)" if doc else "  (not run)")
+                br = "└─" if i == len(ev["items"]) - 1 else "├─"
+                L.append(f"{br} {mark} {fmt_rxn(r, pr)}   Ea {fnum(rec.get('Ea'))}  "
+                         f"dE {fnum(rec.get('dE'))}{why}")
+            L.append("")
+        elif ev["type"] == "result":
+            seq = ev["route"]
+            if seq:
+                L.append("mechanism found")
+                for i, st in enumerate(seq):
+                    L.append(f"  {i + 1}. {fmt_rxn(st['reactants'], st['products'])}   "
+                             f"Ea {fnum(st['Ea'])}  dE {fnum(st['dE'])}   "
+                             f"<- {origin(st['source'])}")
+            else:
+                L.append(f"no mechanism found ({ev['runs']} new pair run(s))")
+            L.append("")
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as fh:
+        fh.write("\n".join(L) + "\n")
+    os.replace(tmp, path)
 
 
 def report_route(title, seq, start, name):
