@@ -52,3 +52,31 @@ All in eV.
 | `Ga`, `dG` | free energies at `--gibbs-temperature` (298.15 K) and 1 bar, from the separated reactants (ideal gas, quasi-harmonic) |
 
 The network search chooses steps by `Ea`; `Ga` and `dG` are reported alongside.
+
+### Troubleshooting
+
+**`ImportError: cannot import name 'Tensor' from 'torch' (unknown location)`**
+
+Python found a folder called `torch` that isn't a working PyTorch. To see which, run this from the folder where `arcskin` failed:
+
+```
+python -c "import torch; print(torch.__file__, torch.__version__)"
+pip list | grep -i torch
+conda list | grep -i torch
+```
+
+- If it fails only in that folder, there is a `torch` folder there: run `arcskin` from somewhere else.
+- If it fails everywhere and both `pip list` and `conda list` show torch, pip and conda have both installed PyTorch into the environment (`pip install skala` can do this). Remove the pip copy and reinstall the conda one:
+
+  ```
+  pip uninstall -y torch
+  conda install -c conda-forge --force-reinstall pytorch
+  ```
+
+In a conda environment, install Skala without letting pip replace PyTorch, then check that AIMNet2 still loads (on Linux, replace the `dftd3` requirement with `pyscf-dispersion>=1.5`):
+
+```
+pip install skala --no-deps
+pip install e3nn huggingface_hub opt_einsum_fx "pyscf>=2.11,<2.15" "dftd3>=1.2.1,<1.3"
+python -c "from aimnet.calculators import AIMNet2ASE; print('ok')"
+```
