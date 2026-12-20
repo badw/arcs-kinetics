@@ -1,9 +1,5 @@
-# from tblite.ase import TBLite
-import warp as wp
-
-wp.config.log_level = wp.LOG_WARNING  # no 'Warp initialized' banner
-from aimnet.calculators import AIMNet2ASE  # noqa: F401  (kept for callers)
 from ase.build import minimize_rotation_and_translation
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.mep import NEB
 import warnings
 from ase.optimize import BFGS, FIRE
@@ -12,20 +8,28 @@ import pandas as pd
 from ase.utils import forcecurve
 import tqdm
 
+from arcskin.calculators import (DEFAULT_MODEL, BandCalculator, SpinEnvelope, can_batch,
+                                 get_calculator, is_dft, is_open_shell, own_copy,
+                                 set_state)
 from arcskin.check_endpoints import expected_bonds, geometry_bonds
-from arcskin.freq import (check as freq_check, fmt as fmt_freq, label_fragments,
-                          make_minimum)
+from arcskin.freq import (check as freq_check, fmt as fmt_freq, free_energy,
+                          label_fragments, make_minimum, refine_ts as sella_ts)
 from arcskin.make_neb_endpoints import _kabsch
-from arcskin.spin import (DEFAULT_MODEL, BandCalculator, SpinEnvelope, can_batch,
-                          envelope_mults,
-                          fragment_mults, fragments, get_calculator, is_nse,
-                          set_state, system_mult)
+from arcskin.spin import envelope_mults, fragment_mults, fragments, system_mult
 
 def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
-                overall, threshold=50.0):
-    """Frequencies of each reactant/product molecule (own spin state) and of
-    the band's highest interior image (band's own calculator)."""
-    out = {}
+                overall, threshold=50.0, ts=None, temperature=298.15):
+    """Frequencies and free energies of each reactant/product molecule (relaxed
+    on its own, in its own spin state) and of the transition state: `ts`, the
+    (atoms, check result) from refine_ts, else the band's highest interior image
+    (band's own calculator). With them, relative to the separated reactants:
+
+      dG : reaction free energy
+      Ga : free energy of activation; max(dG, 0) without an interior maximum,
+           None if the highest image isn't a transition state, or is where two
+           spin states cross (a kink in the energy, not a saddle point)"""
+    out = {"temperature": temperature}
+    gibbs = {}
     for side, atoms, frags, mults, smiles in (
             ("reactants", images[0], fr_r, m_r, overall.get("reactants") or []),
             ("products", images[-1], fr_p, m_p, overall.get("products") or [])):
@@ -36,18 +40,39 @@ def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
                 set_state(sub, charge, mult)
             else:
                 set_state(sub, 0, mults[i] if mults else None)
+            relax(sub, calc, fmax=0.01)
             r = freq_check(sub, calc, threshold)
+            r["G"] = free_energy(sub, sub.get_potential_energy(), r["freqs"],
+                                 sub.info["mult"], temperature)
             r["smiles"] = label_fragments(atoms, frags, smiles)[i]
             r["mult"] = sub.info["mult"]
             rows.append(r)
         out[side] = rows
+        # the charges of separate ions aren't known, so neither is their energy
+        gibbs[side] = sum(r["G"] for r in rows) if mults or len(frags) == 1 else np.nan
+    dG = gibbs["products"] - gibbs["reactants"]
+    Ga = max(dG, 0.0)
     top = int(np.argmax(E))
     if 0 < top < len(images) - 1:
-        ts = images[top].copy()
-        ts.info.update(images[top].info)
-        r = freq_check(ts, band_calc, threshold)
-        r["image"] = top
-        r["verdict"] = ("transition state" if r["n_imag"] == 1 else
+        refined = ts is not None
+        if refined:
+            atoms, r = ts
+            r["atoms"] = atoms.todict()
+            ts_mult = atoms.info["mult"]
+        else:
+            atoms = images[top].copy()
+            r = freq_check(atoms, band_calc, threshold)
+            ts_mult = images[top].info.get("band_mult", mult)
+        crossing = not refined and len(
+            {im.info.get("band_mult") for im in images[top - 1:top + 2]}) > 1
+        Ga = np.nan
+        if r["n_imag"] == 1 and not crossing:
+            e = atoms.get_potential_energy() if refined else atoms.info["energy"]
+            r["G"] = free_energy(atoms, e, r["freqs"], ts_mult, temperature, ts=True)
+            Ga = r["G"] - gibbs["reactants"]
+        r["image"], r["refined"] = top, refined
+        r["verdict"] = ("spin states cross here (not a saddle point)" if crossing else
+                        "transition state" if r["n_imag"] == 1 else
                         "no imaginary mode (not a saddle point)" if r["n_imag"] == 0
                         else f"{r['n_imag']} imaginary modes (higher-order saddle "
                              f"or unconverged band)")
@@ -55,6 +80,7 @@ def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
     else:
         out["ts"] = {"verdict": "no interior maximum (barrierless / monotonic)",
                      "image": top, "n_imag": None, "imag": [], "freqs": []}
+    out["Ga"], out["dG"] = (float(x) if np.isfinite(x) else None for x in (Ga, dG))
     return out
 
 
@@ -97,7 +123,7 @@ def needs_envelope(m_r, m_p, mult, spin_ok):
 
 
 BAND_KEYS = ("converged", "Ea_iso", "Ea_rev_iso", "E_ts_iso", "well", "intermediates",
-             "band_flags")
+             "band_flags", "Ea_neb", "Ga", "dG")
 
 
 def analyse_band(images, E, path, image_mults, converged, overall, tol=0.1):
@@ -193,7 +219,7 @@ def endpoint_fragments(reac, reactant_smiles):
 
 class BatchedNEB(NEB):
     """NEB that hands all images to a batching calculator (one with
-    `prefetch`, e.g. spin.BandCalculator) before the usual per-image loop, so
+    `prefetch`, e.g. calculators.BandCalculator) before the usual per-image loop, so
     each optimisation step costs one model call instead of one per image."""
 
     def get_forces(self):
@@ -217,17 +243,18 @@ def run_neb(
     stats=None,
 ):
     """Interpolate (IDPP), relax the band, then switch on climbing image.
-    `calc` is either one calculator shared by all images (e.g. MACE) or a factory
-    `atoms -> Calculator` (e.g. lambda a: TBLite(charge=a.info['charge'],
-    multiplicity=a.info['mult'])). Returns (images, energies, barrier_fwd, dE)."""
+    `calc`: the calculator for all images (see own_copy). Returns (images, energies,
+    barrier_fwd, dE)."""
     prod = prod.copy()
     minimize_rotation_and_translation(reac, prod)
     images = [reac.copy()] + [reac.copy() for _ in range(n_images)] + [prod]
-    shared = not (callable(calc) and not hasattr(calc, "get_potential_energy"))
     for im in images:
-        im.calc = calc
+        im.calc = own_copy(calc)
+    for im in (images[0], images[-1]):  # fixed: compute once, not at every step
+        im.calc = SinglePointCalculator(im, energy=im.get_potential_energy(),
+                                        forces=im.get_forces())
     neb = BatchedNEB(
-        images, climb=False, allow_shared_calculator=shared, method="improvedtangent"
+        images, climb=False, allow_shared_calculator=True, method="improvedtangent"
     )
     neb.interpolate(method=method)
     opt = FIRE(neb, trajectory=trajectory, logfile=logfile)
@@ -335,7 +362,8 @@ def determine_best(results):
 
 def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
                 trajectory=None, logfile=None, separate_products=True,
-                spin_envelope=True, freq=False, freq_threshold=50.0, batch=True):
+                spin_envelope=True, freq=False, freq_threshold=50.0, batch=True,
+                refine_ts=False, temperature=298.15):
     """Endpoint relaxation, NEB and checks for ONE pathway (see run_all);
     returns its result record."""
     reactants, products = v["reactants"], v["products"]
@@ -355,7 +383,7 @@ def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
     mult = reactants.info["mult"]
 
     env = None
-    if (spin_envelope and m_r is not None and is_nse(calc)
+    if (spin_envelope and m_r is not None and is_open_shell(calc)
             and needs_envelope(m_r, m_p, mult, spin_ok)):
         env = envelope_mults(m_r, m_p)
         if len(env) < 2:
@@ -423,6 +451,21 @@ def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
             im.info["band_mult"] = band_calc.mult
     band = analyse_band(images, E, fit.path, image_mults, stats.get("converged"),
                         v["overall"])
+    ts, top = None, int(np.argmax(E))
+    if refine_ts and 0 < top < len(E) - 1:
+        ts, res = sella_ts(images[top], image_mults[top] if env else mult, calc,
+                           [geometry_bonds(images[0]), geometry_bonds(images[-1])],
+                           freq_threshold)
+        if ts is None:
+            band["band_flags"].append(f"transition state not refined ({res}); "
+                                      f"Ea is from the NEB")
+        else:
+            band["Ea_neb"], ts = Ea, (ts, res)
+            shift = ts[0].get_potential_energy() - images[top].info["energy"]
+            Ea += shift
+            for k in ("E_ts_iso", "Ea_iso", "Ea_rev_iso"):
+                if band[k] is not None:
+                    band[k] += shift
     fix = no_interior_barrier(E, v["overall"].get("diff"), kind)
     if fix is not None:
         Ea, dE, note = fix
@@ -435,7 +478,9 @@ def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
     freq_res = None
     if freq:
         freq_res = freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult,
-                               calc, band_calc, v["overall"], freq_threshold)
+                               calc, band_calc, v["overall"], freq_threshold, ts,
+                               temperature)
+        band["Ga"], band["dG"] = freq_res["Ga"], freq_res["dG"]
         freq_res["pushed_off_saddle"] = pushed
         bad = [f"{w} {x['smiles']} ({fmt_freq(x)})"
                for w in ("reactants", "products") for x in freq_res[w]
@@ -474,13 +519,9 @@ _worker_calc = None
 
 
 def _init_worker(model, threads=1):
-    """Worker process: its own calculator, few threads (for small molecules one
-    thread is fastest; the per-call overhead dominates)."""
+    """Worker process: its own calculator."""
     global _worker_calc
-    import torch
-
-    torch.set_num_threads(max(1, int(threads)))
-    _worker_calc = get_calculator(model or DEFAULT_MODEL)
+    _worker_calc = get_calculator(model, threads)
 
 
 def _neb_worker(k, v, opts):
@@ -527,31 +568,38 @@ def run_all(
     freq=False,
     freq_threshold=50.0,
     batch=True,
+    refine_ts=False,
+    temperature=298.15,
     n_procs=1,
-    threads_per_proc=1,
+    threads_per_proc=None,
 ):
     """NEB every pathway in endpoints_dict.
 
     batch: evaluate all images of the band (and both spin states, if used) in
     one AIMNet2 call per step (~10x faster than one call per image; same
     numbers). n_procs: run up to this many pathways at once, each in its own
-    process (own calculator, threads_per_proc torch threads); needs the default
-    calculator (calculator=None).
+    process (own calculator, threads_per_proc threads: by default 1, which is
+    fastest for small molecules, or an even share of n_procs for DFT); needs
+    calculator=None.
 
-    model: AIMNet2 model when no calculator is given (default aimnet2nse).
+    model: model name (see arcskin.calculators) when no calculator is given.
     Spin: each molecule gets its ground multiplicity; the NEB runs at the lowest
     total spin both sides can reach (e.g. N2O2 + O2(triplet) -> 2 NO2 is a
     triplet NEB). separate_products: relax the product molecules one at a time,
     so products placed side by side can't bond to each other.
     spin_envelope: when the two lowest total spins both sides can reach differ
     (radicals involved), run the band on the lower of the two at each image
-    (see spin.SpinEnvelope); otherwise a bond breaking into two radicals is
+    (see calculators.SpinEnvelope); otherwise a bond breaking into two radicals is
     forced onto the closed-shell singlet and its energy is far too high.
     freq: also compute harmonic frequencies (arcskin.freq) of every reactant
     and product molecule and of the highest image. A molecule with an
     imaginary mode (|nu| > freq_threshold cm^-1) isn't a minimum, so the
     pathway is marked not sane; the highest image should have exactly one
-    (a transition state), which is reported but doesn't change `sane`."""
+    (a transition state), which is reported but doesn't change `sane`. Also gives
+    the free energies Ga and dG at `temperature` (K) and 1 bar, relative to the
+    separated reactants (see freq_report); Ea and dE stay electronic energies.
+    refine_ts: optimise the highest image to the saddle point with Sella
+    (freq.refine_ts); Ea is then that of the saddle point and Ea_neb the band's."""
     if not calculator:
         model = model or DEFAULT_MODEL
         print(f"running with {model}")
@@ -563,16 +611,18 @@ def run_all(
     items = list(endpoints_dict.items())
     opts = dict(n_images=n_images, fmax=fmax, climb=climb, steps=steps,
                 separate_products=separate_products, spin_envelope=spin_envelope,
-                freq=freq, freq_threshold=freq_threshold, batch=batch)
+                freq=freq, freq_threshold=freq_threshold, batch=batch,
+                refine_ts=refine_ts, temperature=temperature)
     n = min(int(n_procs or 1), len(items)) if not calculator else 1
     if n > 1:  # pathways in parallel, one process (own calculator) each
         import multiprocessing as mp
         from concurrent.futures import ProcessPoolExecutor, as_completed
 
+        threads = threads_per_proc or (int(n_procs) // n if is_dft(model) else 1)
         print(f"running {len(items)} NEB(s) in {n} processes")
         with ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"),
                                  initializer=_init_worker,
-                                 initargs=(model, threads_per_proc)) as ex:
+                                 initargs=(model, threads)) as ex:
             # send copies without calculators (an attached calculator can't
             # be pickled; each worker has its own)
             futs = [ex.submit(_neb_worker, k, _without_calc(v), opts) for k, v in items]

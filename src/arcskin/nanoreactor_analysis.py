@@ -10,7 +10,6 @@ from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.symmetry.analyzer import PointGroupAnalyzer, iterative_symmetrize
 from arcskin.nanoreactor_run import smiles_to_atoms
 import warnings
-from tblite.ase import TBLite
 from ase.optimize import BFGS
 from monty.serialization import loadfn
 from rdkit import Chem
@@ -20,13 +19,9 @@ import itertools as it
 import numpy as np
 import tqdm_pathos
 import multiprocess as mp
-import warp as wp
 
-wp.config.log_level = wp.LOG_WARNING  # no 'Warp initialized' banner (per process)
-from aimnet.calculators import AIMNet2ASE  # noqa: F401
-import warnings
-
-from arcskin.spin import DEFAULT_MODEL, get_calculator, ground_mult, set_state
+from arcskin.calculators import DEFAULT_MODEL, cheap_model, get_calculator, set_state
+from arcskin.spin import ground_mult
 
 
 from rdkit import Chem, DataStructs
@@ -36,18 +31,6 @@ from rdkit import rdBase
 
 rdBase.DisableLog("rdApp.error")
 rdBase.DisableLog("rdApp.warning")
-_calc = None
-
-
-def _get_calc(model=None):
-    """Per-process calculator (worker processes build their own)."""
-    global _calc
-    if _calc is None:
-        import torch
-
-        torch.set_num_threads(1)
-        _calc = get_calculator(model or DEFAULT_MODEL)
-    return _calc
 
 
 def compare_molecules(
@@ -103,30 +86,34 @@ class AnalyseNanoReactor:
         skip_step: int = 5,
         calculator=None,
         model: str = None,
+        frame_model: str = None,
     ):
-        """model: AIMNet2 model used when no calculator is given
-        (default arcskin.spin.DEFAULT_MODEL, i.e. aimnet2nse)."""
+        """model: model name (see arcskin.calculators) for the species energies.
+        frame_model: the one that relaxes the hundreds of MD frames (default:
+        model, or aimnet2nse if that is DFT).
+        calculator: a model name or ASE calculator to use instead of model."""
+        if isinstance(calculator, str):
+            model, calculator = calculator, None
         self.model = model or DEFAULT_MODEL
+        self.frame_model = frame_model or cheap_model(self.model)
+        self._calculator = calculator
         warnings.simplefilter("ignore")
         self.trajectory = defaultdict(dict)
         self.unique_structures = defaultdict(lambda: defaultdict(list))
         self.unique_smiles_counter = defaultdict(lambda: defaultdict(list))
-        wp.config.log_level = wp.LOG_WARNING
         mp.set_start_method("spawn", force=True)
-        if not calculator:
-            print(f"calculating with default calculator: {self.model}")
-            self.calculator = get_calculator(self.model)
-        elif calculator == "tblite":
-            print("calculating with TBLite")
-            self.calculator = calculator
-        else:
-            self.calculator = calculator
+        print(f"calculating with {calculator or self.model}"
+              f" (MD frames: {self.frame_model})")
 
         self.reactants = reactants
 
         self.skip_step = skip_step
         if self.reactants:
             self.get_num_reactant_atoms()
+
+    @property
+    def calculator(self):  # built when needed, so not pickled to the workers
+        return self._calculator or get_calculator(self.model)
 
     def get_num_atoms(self, smiles_string):
         return Counter(
@@ -170,21 +157,14 @@ class AnalyseNanoReactor:
     def relax_atoms(
         self, atoms: Atoms, fmax=0.05, steps=500, calculator=None, charge=None, mult=None
     ):
-        """Relax in place. For AIMNet2 the charge/multiplicity are taken from the
-        arguments, else atoms.info, else neutral and the lowest spin."""
-        if calculator == "tblite":
-            # use TBLIte xtb
-            mult = 2 if sum(atoms.numbers) % 2 else 1
-            atoms.calc = TBLite(
-                method="GFN2-xTB", multiplicity=mult, max_iterations=1000, verbosity=0
-            )
-        else:
-            if charge is None:
-                charge = atoms.info.get("charge", 0)
-            if mult is None:
-                mult = atoms.info.get("mult")
-            set_state(atoms, charge, mult)
-            atoms.calc = calculator
+        """Relax in place. The charge/multiplicity are taken from the arguments,
+        else atoms.info, else neutral and the lowest spin."""
+        if charge is None:
+            charge = atoms.info.get("charge", 0)
+        if mult is None:
+            mult = atoms.info.get("mult")
+        set_state(atoms, charge, mult)
+        atoms.calc = calculator
         BFGS(atoms, logfile=None).run(fmax=fmax, steps=steps)
         return atoms
 
@@ -288,7 +268,7 @@ class AnalyseNanoReactor:
         fmax=0.05,
         relax_frame=True,
     ):
-        calc = _get_calc(getattr(self, "model", None))
+        calc = get_calculator(self.frame_model, threads=1)
         if relax_frame:
             self.relax_atoms(frame, fmax=0.1, calculator=calc)
         atoms_list = self.seperate_atoms(frame)
@@ -425,7 +405,7 @@ class AnalyseNanoReactor:
                 cache[smi] = np.nan
                 return cache[smi]
             calc = self.calculator
-            mult = None if calc == "tblite" else ground_mult(atoms, calc, charge)
+            mult = ground_mult(atoms, calc, charge)
             atoms = self.relax_atoms(atoms, fmax=fmax, calculator=calc,
                                      charge=charge, mult=mult)
             cache[smi] = atoms.get_potential_energy()

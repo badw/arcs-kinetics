@@ -1,8 +1,8 @@
 2 [O]N=O = 2 [N]=O + 1 O=O
 1 S + 2 O=O = 1 OS(=O)(=O)O
 2 O=S=O + 2 O + 1 O=O = 2 OS(=O)(=O)O
-2 O=S=O + 2 O = 2 S + 3 O=O
-4 O=S=O + 4 O = 1 S + 3 OS(=O)(=O)O
 1 S + 4 [O]N=O = 4 [N]=O + 1 OS(=O)(=O)O
-1 O=S=O + 1 O + 1 [O]N=O = 1 [N]=O + 1 OS(=O)(=O)O
+4 O=S=O + 4 O = 1 S + 3 OS(=O)(=O)O
+2 O=S=O + 2 O = 2 S + 3 O=O
 1 O=S=O + 1 O + 3 [N]=O = 1 S + 3 [O]N=O
+1 O=S=O + 1 O + 1 [O]N=O = 1 [N]=O + 1 OS(=O)(=O)O

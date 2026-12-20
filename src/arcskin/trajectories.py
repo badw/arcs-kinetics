@@ -9,6 +9,8 @@ Layout::
      "neb": {"<pathway id>": {
          "reactants": [...], "products": [...],
          "Ea": .., "dE": .., "Ea_rev": ..,                 # eV
+         "Ga": .., "dG": ..,          # free energies, from the separated reactants
+         "freq": {"ts": {"atoms": atoms dict, ...}, ...},  # refined saddle point
          "kind": .., "sane": .., "reason": .., "mult": .., "image_mults": [...],
          "images": [atoms dict, ...],                     # info["energy"], forces
          "energies": [...],                               # eV, relative to image 0
@@ -111,7 +113,8 @@ def neb_entry(rec) -> dict:
         "Ea_iso": rec.get("Ea_iso"), "Ea_rev_iso": rec.get("Ea_rev_iso"),
         "well": rec.get("well"), "intermediates": rec.get("intermediates"),
         "band_flags": rec.get("band_flags"), "converged": rec.get("converged"),
-        "freq": rec.get("freq"),
+        "freq": rec.get("freq"), "Ea_neb": rec.get("Ea_neb"),
+        "Ga": rec.get("Ga"), "dG": rec.get("dG"),
         "images": images,
         "energies": energies,
         "reaction_coordinate": fit.get("path"),

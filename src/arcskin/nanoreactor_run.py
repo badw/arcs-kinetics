@@ -6,7 +6,6 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 import os
 import subprocess
-import tqdm
 from monty.serialization import dumpfn
 from ase.units import Bohr
 import shutil
@@ -159,7 +158,9 @@ class XTBNanoReactor:
         temperature: int = 1200,
         time: float = 10.0,
         step: float = 0.5,
+        unpaired: int = 0,
     ):
+        """unpaired: number of unpaired electrons in each cell (xtb --uhf)."""
 
         self.xtb = shutil.which("xtb")
         if self.xtb is None:
@@ -168,6 +169,7 @@ class XTBNanoReactor:
         self.cells = cells
         self.num_cells = len(self.cells)
         self.charges = charges
+        self.unpaired = unpaired
         self.spheres = [self.wall_radius(cell) for cell in cells]
         self.combination = combination
         self.input_file = f"""
@@ -220,40 +222,45 @@ class XTBNanoReactor:
             self.trajectories, os.path.join(self.location, "trajectories.json")
         ) if self.trajectories else None
 
-    def run_xtb(self, **kws):
-        procs = []
-        for directory in self.directories:
-            outfile = open(os.path.join(directory, "xtb.out"), "w")
-            p = subprocess.Popen(
-                [self.xtb, "structure.xyz", "--md", "--input", "md.inp"],
-                cwd=directory,
-                stdout=outfile,
-                stderr=subprocess.STDOUT,
-                env={**os.environ, "OMP_NUM_THREADS": "4"},  # seems to be best
-            )
-            procs.append((p, outfile))
+    def start_xtb(self):
+        """Start the MD of every seed (in the background). One thread each: xtb
+        gets slower with more for systems of this size."""
+        self.procs = []
+        for directory, charge in zip(self.directories, self.charges):
+            with open(os.path.join(directory, "xtb.out"), "w") as out:
+                self.procs.append(subprocess.Popen(
+                    [self.xtb, "structure.xyz", "--md", "--input", "md.inp",
+                     "--chrg", str(int(charge)), "--uhf", str(int(self.unpaired))],
+                    cwd=directory,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    env={**os.environ, "OMP_NUM_THREADS": "1"},
+                ))
 
-        for p, out in procs:
+    def collect(self):
+        """Wait for the MD, then read and save its trajectories."""
+        for p in self.procs:
             p.wait()
-            out.close()
-
-        self.trajectories = {
-            f"seed_{i}": [
-                x.todict()
-                for x in read(
-                    os.path.join(directory, "xtb.trj"), index=":", format="xyz"
-                )
-            ]
-            for i, directory in enumerate(self.directories)
-        }
 
         self.trajectory_locations = [
             f"{directory}/xtb.trj" for directory in self.directories
         ]
-
+        self.trajectories = {
+            f"seed_{i}": [x.todict() for x in read(trj, index=":", format="xyz")]
+            for i, trj in enumerate(self.trajectory_locations)
+        }
         self.save_xtb_run()
 
-    def run(self, location="."):
+    def start(self, location="."):
         self.make_directories(location=location)
         self.setup_xtb()
-        self.run_xtb()
+        self.start_xtb()
+
+    def stop(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+
+    def run(self, location="."):
+        self.start(location)
+        self.collect()
