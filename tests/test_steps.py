@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 from tinydb import TinyDB
 
@@ -13,3 +14,10 @@ def test_reverse_step_free_energies(tmp_path, Ga, Ga_rev):
     _, rev = sorted(cli.all_steps(db, 5.0, reverse=True), key=lambda s: s["direction"])
     assert rev["direction"] == "reverse"
     assert rev["dG"] == -0.7 and rev["Ga"] == (Ga_rev and pytest.approx(Ga_rev))
+
+
+def test_best_pathways_without_Ga():
+    rec = {"pathway": 0, "reactants": ["A"], "products": ["B"], "Ea": 0.5, "dE": 0.1,
+           "sane": True, "Ga": None, "dG": 0.2}
+    best = cli.best_pathways(pd.DataFrame([rec, dict(rec, pathway=1, Ga=0.9)]), 0.1)
+    assert [b["Ga"] for b in best] == [None, 0.9]

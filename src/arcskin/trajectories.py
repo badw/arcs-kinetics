@@ -92,7 +92,7 @@ def _str_keys(x):
 
 
 def neb_entry(rec) -> dict:
-    """What trajectories.json keeps of one NEB record (from run_neb.run_all)."""
+    """What trajectories.json keeps of one NEB record (from neb.run_all)."""
     fit = rec.get("nebfit") or {}
     images = [_str_keys(im) for im in rec.get("images") or []]
     e = [(im.get("info") or {}).get("energy") for im in images]

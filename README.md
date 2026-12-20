@@ -31,6 +31,7 @@ Choose the calculator for relaxations and NEBs with `--model` (see `arcskin/calc
 | `aimnet2nse` (default), `aimnet2` | AIMNet2 | included |
 | `gfn2-xtb`, `gfn1-xtb` | spin-polarised xTB | `pip install ".[xtb]"` |
 | `skala-1.1`, `skala-1.1/def2-svp` | [Skala](https://github.com/microsoft/skala) DFT, optional `/basis` (default def2-tzvp) | `pip install ".[skala]"` |
+| `module:function` | any other ASE calculator, as returned by that function or class, e.g. `mace.calculators:mace_off` | |
 
 DFT is slow, so start with a pair that has already been run and redo its NEBs only:
 

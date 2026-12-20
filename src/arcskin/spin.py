@@ -10,9 +10,9 @@ from collections import Counter
 import networkx as nx
 import numpy as np
 from ase.data import covalent_radii
-from ase.optimize import BFGS
 
 from arcskin.calculators import is_open_shell, lowest_mult, model_name, set_state
+from arcskin.relaxation import relax
 
 SMALL = 4  # molecules with <= this many atoms get their ground spin computed
 
@@ -34,12 +34,9 @@ def _signature(atoms, scale=1.25):
 
 
 def relaxed_energy(atoms, calc, charge, mult, fmax=0.05, steps=300):
-    a = atoms.copy()
-    set_state(a, charge, mult)
-    a.calc = calc
+    a = set_state(atoms.copy(), charge, mult)
     try:
-        BFGS(a, logfile=None).run(fmax=fmax, steps=steps)
-        return float(a.get_potential_energy()), a
+        return float(relax(a, calc, fmax, steps).get_potential_energy()), a
     except Exception:
         return np.inf, a
 

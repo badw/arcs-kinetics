@@ -4,6 +4,9 @@ Every energy/force calculator used by arcskin, chosen by model name:
     aimnet2nse (default), aimnet2, ...   AIMNet2 neural network potentials
     gfn2-xtb, gfn1-xtb                   xTB (tblite)
     skala-1.1, skala-1.1/def2-svp        Skala DFT functional (PySCF), optional /basis
+    module:function                      any other ASE calculator: what that function
+                                         (or class) returns when called, e.g.
+                                         mace.calculators:mace_off
 
     from arcskin.calculators import get_calculator, set_state
     atoms.calc = get_calculator("skala-1.1/def2-svp")
@@ -20,6 +23,7 @@ Set ARCSKIN_MODEL to change the default model.
 from __future__ import annotations
 
 import os
+from pkgutil import resolve_name
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
@@ -76,8 +80,12 @@ def get_calculator(model=None, threads=None):
         torch.set_num_threads(threads)
     model = model or DEFAULT_MODEL
     if model not in _calcs:
-        build = _skala if is_dft(model) else _xtb if model.endswith("-xtb") else _aimnet
-        _calcs[model] = build(model)
+        if ":" in model:
+            _calcs[model] = resolve_name(model)()
+        else:
+            build = (_skala if is_dft(model) else
+                     _xtb if model.endswith("-xtb") else _aimnet)
+            _calcs[model] = build(model)
     return _calcs[model]
 
 

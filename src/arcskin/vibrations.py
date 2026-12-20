@@ -2,14 +2,14 @@
 Harmonic frequencies: is a structure a true minimum, or a transition state?
 Plus what follows from them: free energies and refined transition states.
 
-The bonding check in run_neb.diagnose only asks whether a relaxed structure
+The bonding check in neb.diagnose only asks whether a relaxed structure
 kept its bonds. This module looks at the curvature instead: a minimum has no
 imaginary frequencies, a first-order saddle point (transition state) exactly
 one. The Hessian is built by central finite differences of the forces, so it
-works with any ASE calculator (including calculators.SpinEnvelope), at 6N force calls
-per structure: a few seconds for small molecules with AIMNet2.
+works with any ASE calculator (including calculators.SpinEnvelope), at 6N force
+calls per structure: a few seconds for small molecules with AIMNet2.
 
-    from arcskin.freq import check
+    from arcskin.vibrations import check
     res = check(atoms, calc)      # atoms carries charge/mult in atoms.info
     res["n_imag"], res["imag"], res["freqs"]
 
@@ -25,13 +25,12 @@ import warnings
 
 import numpy as np
 from ase import units
-from ase.optimize import BFGS
 from ase.thermochemistry import IdealGasThermo
 from pymatgen.core import Molecule
 from pymatgen.symmetry.analyzer import PointGroupAnalyzer
 
 from arcskin.calculators import BandCalculator, can_batch, own_copy, set_state
-from arcskin.check_endpoints import geometry_bonds
+from arcskin.relaxation import batch_relax, converged, geometry_bonds, relax
 
 # sqrt(eV / (Å^2 amu)) in cm^-1
 _CM = np.sqrt(units._e / (1e-20 * units._amu)) / (2 * np.pi * units._c * 100)
@@ -144,6 +143,14 @@ def free_energy(atoms, energy, freqs, mult, temperature=298.15, ts=False):
     ).get_gibbs_energy(temperature, 1e5, verbose=False))
 
 
+def _both_ways(atoms, mode, step=0.15):
+    """Copies of `atoms` pushed along a mode, either way (largest shift step, Å)."""
+    out = [atoms.copy(), atoms.copy()]
+    for a, sign in zip(out, (1, -1)):
+        a.positions += sign * step * mode / np.abs(mode).max()
+    return out
+
+
 def refine_ts(image, mult, calc, ends, threshold=THRESHOLD, fmax=0.01, steps=200):
     """Optimise a NEB's highest image to the saddle point with Sella, on one spin
     state. It must have exactly one imaginary mode, and relaxing to either side
@@ -152,22 +159,16 @@ def refine_ts(image, mult, calc, ends, threshold=THRESHOLD, fmax=0.01, steps=200
     from sella import Sella
 
     ts = set_state(image.copy(), image.info.get("charge", 0), mult)
-    ts.calc = own_copy(calc)
     try:
-        if not Sella(ts, order=1, eta=0.01, logfile=None).run(fmax=fmax, steps=steps):
+        relax(ts, own_copy(calc), fmax, steps, optimizer=Sella, order=1, eta=0.01)
+        if not converged(ts, fmax):
             return None, f"not converged in {steps} steps"
         nu, modes = normal_modes(ts, hessian(ts, calc))
         res = _summary(nu, threshold)
         if res["n_imag"] != 1:
             return None, f"{res['n_imag']} imaginary modes"
-        mode = modes[0] / np.abs(modes[0]).max()
-        sides = []
-        for step in (0.15, -0.15):
-            a = ts.copy()
-            a.positions += step * mode
-            a.calc = own_copy(calc)
-            BFGS(a, logfile=None).run(fmax=0.05, steps=steps)
-            sides.append(geometry_bonds(a))
+        sides = [geometry_bonds(a) for a in
+                 batch_relax(_both_ways(ts, modes[0]), calc, steps=steps)]
     except Exception as e:  # keep the NEB result
         return None, f"{type(e).__name__}: {e}"
     if sides not in (ends, ends[::-1]):
@@ -182,24 +183,16 @@ def make_minimum(atoms, calc, threshold=THRESHOLD, step=0.15, fmax=0.01,
     re-relax. Gets molecules off symmetric saddle points that BFGS can't
     leave by itself (e.g. NO3 stuck at D3h). Returns (check result, number of
     pushes)."""
-    atoms.calc = calc
-    BFGS(atoms, logfile=None).run(fmax=fmax, steps=500)
+    relax(atoms, calc, fmax, steps=500)
     for n in range(max_tries + 1):
         nu, modes = normal_modes(atoms, hessian(atoms, calc))
         res = _summary(nu, threshold)
         if not res["n_imag"] or n == max_tries:
             return res, n
         e0 = atoms.get_potential_energy()
-        mode = modes[int(np.argmin(nu))]
-        best = None
-        for sgn in (1, -1):  # try both directions, keep the lower minimum
-            a = atoms.copy()
-            a.info.update(atoms.info)
-            a.positions += sgn * step * mode / np.abs(mode).max()
-            a.calc = calc
-            BFGS(a, logfile=None).run(fmax=fmax, steps=500)
-            if best is None or a.get_potential_energy() < best.get_potential_energy():
-                best = a
+        best = min(batch_relax(_both_ways(atoms, modes[int(np.argmin(nu))], step),
+                               calc, fmax, steps=500),  # keep the lower minimum
+                   key=lambda a: a.get_potential_energy())
         if best.get_potential_energy() > e0 - 1e-5:
             return res, n  # no lower structure found: leave it
         atoms.positions = best.positions

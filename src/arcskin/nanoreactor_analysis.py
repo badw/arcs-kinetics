@@ -10,7 +10,6 @@ from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.symmetry.analyzer import PointGroupAnalyzer, iterative_symmetrize
 from arcskin.nanoreactor_run import smiles_to_atoms
 import warnings
-from ase.optimize import BFGS
 from monty.serialization import loadfn
 from rdkit import Chem
 from rdkit import DataStructs
@@ -21,6 +20,7 @@ import tqdm_pathos
 import multiprocess as mp
 
 from arcskin.calculators import DEFAULT_MODEL, cheap_model, get_calculator, set_state
+from arcskin.relaxation import batch_relax, relax
 from arcskin.spin import ground_mult
 
 
@@ -163,10 +163,7 @@ class AnalyseNanoReactor:
             charge = atoms.info.get("charge", 0)
         if mult is None:
             mult = atoms.info.get("mult")
-        set_state(atoms, charge, mult)
-        atoms.calc = calculator
-        BFGS(atoms, logfile=None).run(fmax=fmax, steps=steps)
-        return atoms
+        return relax(set_state(atoms, charge, mult), calculator, fmax, steps)
 
     def seperate_atoms(self, atoms: Atoms) -> list[Atoms]:
         """Split an ase.Atoms object into its disconnected molecular fragments."""
@@ -261,36 +258,24 @@ class AnalyseNanoReactor:
                 self.unique_structures[index]["smiles"]
             )
 
-    def analyse_frame(
-        self,
-        frame,
-        tolerance=0.1,
-        fmax=0.05,
-        relax_frame=True,
-    ):
+    def analyse_frames(self, frames, tolerance=0.1, fmax=0.05, relax_frame=True):
+        """SMILES of the sensible new species in some MD frames, relaxed together
+        (the frames first, then each molecule on its own)."""
         calc = get_calculator(self.frame_model, threads=1)
+        for frame in frames:
+            set_state(frame, frame.info.get("charge", 0), frame.info.get("mult"))
         if relax_frame:
-            self.relax_atoms(frame, fmax=0.1, calculator=calc)
-        atoms_list = self.seperate_atoms(frame)
+            batch_relax(frames, calc, fmax=0.1, steps=500)
+        molecules = [set_state(m) for f in frames for m in self.seperate_atoms(f)]
         sensible_structures = []
-        for at in atoms_list:
+        for at in batch_relax(molecules, calc, fmax=fmax, steps=500):
             try:
-                at = self.relax_atoms(at, fmax=fmax, calculator=calc)
                 sym, _ = self.symmetrize(at, tolerance=tolerance)
-                frags = self.fragment_smiles(sym)
-
-                for frag in frags:
-                    if frag not in self.reactants:
-                        num_atoms_frag = self.get_num_atoms(frag)
-                        sensible = Counter(num_atoms_frag) <= Counter(
-                            self.num_reactant_atoms
-                        )
-                        if sensible:
-                            sensible_structures.append(
-                                frag
-                            )  # self.unique_structures[index]["smiles"].append(frag)
-
-            except Exception as e:
+                for frag in self.fragment_smiles(sym):
+                    if frag not in self.reactants and (
+                            self.get_num_atoms(frag) <= self.num_reactant_atoms):
+                        sensible_structures.append(frag)
+            except Exception:
                 pass
         return sensible_structures
 
@@ -312,12 +297,13 @@ class AnalyseNanoReactor:
         self.remove_similars()
 
     def analyse_trajectories(
-        self, tolerance: float = 0.3, n_cpus=4, tqdm_kws={"disable": False}
+        self, tolerance: float = 0.3, n_cpus=4, tqdm_kws={"disable": False}, batch=10
     ):
-        frames = list(it.chain(*list(self.trajectory.values())))
+        """batch: number of frames each process relaxes together."""
+        frames = list(it.chain(*self.trajectory.values()))
         d = tqdm_pathos.map(
-            self.analyse_frame,
-            frames,
+            self.analyse_frames,
+            [frames[i:i + batch] for i in range(0, len(frames), batch)],
             tolerance=tolerance,
             tqdm_kwargs=tqdm_kws,
             n_cpus=n_cpus,
@@ -395,7 +381,7 @@ class AnalyseNanoReactor:
         (cached per SMILES)."""
         cache = self.__dict__.setdefault("_energy_cache", {})
         if smi not in cache:
-            from arcskin.make_neb_endpoints import embed
+            from arcskin.neb import embed
 
             try:  # embed() also handles single atoms; UFF fallback
                 atoms, _ = embed(smi)

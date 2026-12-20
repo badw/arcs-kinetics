@@ -127,6 +127,7 @@ def best_pathways(ranking, ea_tol):
             return [{c: weak.get(c) for c in cols}]
     pool = sane if len(sane) else ranking
     best = pool[pool["Ea"] <= pool["Ea"].min() + ea_tol]
+    best = best.astype(object).where(best.notna(), None)  # no Ga: None, not nan
     return [{c: row.get(c) for c in cols} for _, row in best.iterrows()]
 
 
@@ -242,7 +243,7 @@ def freq_label(f):
     """'min | min | TS 523i' summary of a NEB record's frequency check."""
     if not f:
         return "-"
-    from arcskin.freq import fmt
+    from arcskin.vibrations import fmt
 
     side = lambda rows: "min" if all(not x["n_imag"] for x in rows) else "; ".join(  # noqa: E731
         f"{x['smiles']} {fmt(x)}" for x in rows if x["n_imag"])
@@ -290,8 +291,7 @@ def remove_xtb_files(directories, trajectories):
 
 def neb_records(args, paths):
     """Endpoints + NEB for `paths` ({id: pathway}); returns the NEB records."""
-    from arcskin.make_neb_endpoints import make_endpoints
-    from arcskin.run_neb import run_all
+    from arcskin.neb import make_endpoints, run_all
 
     log(f"building NEB endpoints for {len(paths)} pathway(s)")
     endpoints = {}
@@ -358,7 +358,7 @@ TIER_NAMES = {0: "completes the overall reaction", 1: "makes a target",
 
 def start_nanoreactor(args, smiles, directory):
     """Start the xtb MD for a pair in the background; .collect() waits for it."""
-    from arcskin.make_neb_endpoints import embed
+    from arcskin.neb import embed
     from arcskin.nanoreactor_run import SMILESPack, XTBNanoReactor
     from arcskin.spin import ground_mult, unpaired_electrons
 
@@ -2393,12 +2393,10 @@ def cmd_neb(args):
 
 def cmd_freq(args):
     """Relax each species in its ground spin state and check it is a minimum."""
-    from ase.optimize import BFGS
-
-    from arcskin.check_endpoints import geometry_bonds
-    from arcskin.freq import check, fmt
-    from arcskin.make_neb_endpoints import embed
+    from arcskin.neb import embed
+    from arcskin.relaxation import geometry_bonds, relax
     from arcskin.spin import fragments, ground_mult
+    from arcskin.vibrations import check, fmt
 
     calc = get_calculator(args.model)
     for smi in args.smiles:
@@ -2406,9 +2404,7 @@ def cmd_freq(args):
         charge = int(atoms.info.get("charge", 0))
         before = geometry_bonds(atoms)
         mult = args.mult or ground_mult(atoms, calc, charge)
-        set_state(atoms, charge, mult)
-        atoms.calc = calc
-        BFGS(atoms, logfile=None).run(fmax=args.fmax, steps=1000)
+        relax(set_state(atoms, charge, mult), calc, args.fmax, steps=1000)
         after = geometry_bonds(atoms)
         res = check(atoms, calc, args.threshold)
         section(f"{smi}  (charge {charge}, mult {mult}, {args.model})")
@@ -2525,7 +2521,8 @@ def main(argv=None):
         r.add_argument("--model", default=DEFAULT_MODEL,
                        help="calculator for relaxations and NEBs: aimnet2nse, aimnet2 "
                        "(closed-shell, overbinds radicals), gfn2-xtb, or skala-1.1"
-                       "[/basis] (DFT, slow; default basis def2-tzvp). Default "
+                       "[/basis] (DFT, slow; default basis def2-tzvp), or your own "
+                       "ASE calculator as module:function. Default "
                        f"{DEFAULT_MODEL}. Results from other models are not reused")
         r.add_argument("--frame-model",
                        help="model that relaxes the MD frames to identify species "
