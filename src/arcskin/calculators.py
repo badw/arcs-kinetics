@@ -23,10 +23,15 @@ Set ARCSKIN_MODEL to change the default model.
 from __future__ import annotations
 
 import os
+import warnings
 from pkgutil import resolve_name
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
+
+# AIMNet2 loads its TorchScript models with torch.jit.load (deprecated in newer torch)
+warnings.filterwarnings("ignore", message=r"`torch.jit.load` is deprecated",
+                        category=FutureWarning)
 
 DEFAULT_MODEL = os.environ.get("ARCSKIN_MODEL", "aimnet2nse")
 SKALA_BASIS = "def2-tzvp"
