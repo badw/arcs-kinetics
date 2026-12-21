@@ -22,6 +22,7 @@ Set ARCSKIN_MODEL to change the default model.
 
 from __future__ import annotations
 
+import logging
 import os
 import warnings
 from pkgutil import resolve_name
@@ -60,6 +61,8 @@ def _skala(model):
     import torch
 
     torch.serialization.add_safe_globals([slice])  # e3nn < 0.5.5 with torch >= 2.6
+    for name in ("httpx", "httpx2", "huggingface_hub"):  # model download/check requests
+        logging.getLogger(name).setLevel(logging.WARNING)
     from skala.ase import Skala
 
     xc, _, basis = model.partition("/")
