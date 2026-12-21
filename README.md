@@ -38,7 +38,10 @@ flowchart LR
     DB -.->|"network: next pairs"| IN
 ```
 
-#### Network search (`arcskin network`)
+Each stage, step by step (click to expand):
+
+<details>
+<summary><b>Network search (<code>arcskin network</code>)</b></summary>
 
 ```mermaid
 flowchart TD
@@ -55,7 +58,10 @@ flowchart TD
     G -->|"none left, or --max-runs /<br/>--max-generations reached"| M
 ```
 
-#### 1. Nanoreactor (`nanoreactor_run.py`)
+</details>
+
+<details>
+<summary><b>1. Nanoreactor (<code>nanoreactor_run.py</code>)</b></summary>
 
 ```mermaid
 flowchart TD
@@ -67,7 +73,10 @@ flowchart TD
     XTB --> TJ["Frames every 5 fs → trajectories.json<br/>(xtb seed folders then deleted)"]
 ```
 
-#### 2. Analysis (`nanoreactor_analysis.py`)
+</details>
+
+<details>
+<summary><b>2. Analysis (<code>nanoreactor_analysis.py</code>)</b></summary>
 
 ```mermaid
 flowchart TD
@@ -81,7 +90,10 @@ flowchart TD
     EN --> PW["Candidate pathways A + B → products<br/>with reaction energy dE"]
 ```
 
-#### 3. NEB (`neb.py`)
+</details>
+
+<details>
+<summary><b>3. NEB (<code>neb.py</code>)</b></summary>
 
 ```mermaid
 flowchart TD
@@ -94,7 +106,10 @@ flowchart TD
     BAND --> TS["Sella: optimise the highest image to the<br/>saddle point; skip with --no-refine-ts"]
 ```
 
-#### 4. NEB analysis (`neb.py`, `vibrations.py`)
+</details>
+
+<details>
+<summary><b>4. NEB analysis (<code>neb.py</code>, <code>vibrations.py</code>)</b></summary>
 
 ```mermaid
 flowchart TD
@@ -111,6 +126,8 @@ flowchart TD
     G --> BEST["Best pathways: lowest Ea and those within --ea-tol,<br/>sane ones first"]
     BEST --> OUT["Database: pair entry and compounds;<br/>bands in trajectories.json"]
 ```
+
+</details>
 
 ### Calculators
 
