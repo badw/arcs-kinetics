@@ -1,10 +1,8 @@
 import pytest
 from monty.json import jsanitize
-from ase import units
 from ase.build import molecule
 
 from arcskin.calculators import get_calculator, is_open_shell, set_state
-from arcskin.vibrations import free_energy
 from arcskin.nanoreactor_analysis import AnalyseNanoReactor
 from arcskin.neb import make_checked_endpoints, make_endpoints, neb_pathway
 from arcskin.refine import refine_record
@@ -38,18 +36,8 @@ def test_unpaired_electrons():
     assert unpaired_electrons([2, 2, 2, 1]) == 1
 
 
-def test_free_energy_of_water():
-    """NIST: S(298.15 K, 1 bar) = 188.8 J/mol/K, H(298) - H(0) = 9.9 kJ/mol."""
-    nu = [1595, 3657, 3756]
-    zpe = 0.5 * sum(nu) * units.invcm
-    kJ = units.kJ / units.mol
-    assert free_energy(molecule("H2O"), 0.0, nu, 1) == pytest.approx(
-        zpe + (9.9 - 298.15 * 0.1888) * kJ, abs=0.005)
-
-
 def test_refined_transition_state():
-    """SO3 + H2O: Sella confirms the NEB's barrier, and both free energies include
-    the entropy lost when the two molecules come together."""
+    """SO3 + H2O: Sella confirms the NEB's barrier, and refine reproduces it."""
     pytest.importorskip("aimnet")
     r, p = ["O=S(=O)=O", "O"], ["O=S(=O)(O)O"]
     reac, prod = make_endpoints(r, p)
@@ -62,8 +50,6 @@ def test_refined_transition_state():
                       refine_ts=True)
     assert rec["freq"]["ts"]["refined"] and rec["freq"]["ts"]["n_imag"] == 1
     assert rec["Ea"] == pytest.approx(rec["Ea_neb"], abs=0.02)
-    assert 0.3 < rec["dG"] - path["diff"] < 0.8
-    assert 0.3 < rec["Ga"] - rec["Ea_iso"] < 0.8
     # refining with the same model, from the record as stored, reproduces it
     calc = get_calculator("aimnet2nse")
     res = refine_record(jsanitize(rec, strict=False), calc, calc)

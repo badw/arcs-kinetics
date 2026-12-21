@@ -51,8 +51,8 @@ from arcskin.calculators import (DEFAULT_MODEL, BandCalculator, SpinEnvelope, ca
 from arcskin.relaxation import (_kabsch, converged, geometry_bonds, relax,
                                 relax_fragments)
 from arcskin.spin import envelope_mults, fragment_mults, fragments, system_mult
-from arcskin.vibrations import (check as freq_check, fmt as fmt_freq, free_energy,
-                                label_fragments, make_minimum, refine_ts as sella_ts)
+from arcskin.vibrations import (check as freq_check, fmt as fmt_freq, label_fragments,
+                                make_minimum, refine_ts as sella_ts)
 
 RDLogger.DisableLog("rdApp.warning")
 
@@ -661,18 +661,13 @@ def make_checked_endpoints(
 # NEB
 # --------------------------------------------------------------------------- #
 def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
-                overall, threshold=50.0, ts=None, temperature=298.15):
-    """Frequencies and free energies of each reactant/product molecule (relaxed
-    on its own, in its own spin state) and of the transition state: `ts`, the
-    (atoms, check result) from refine_ts, else the band's highest interior image
-    (band's own calculator). With them, relative to the separated reactants:
-
-      dG : reaction free energy
-      Ga : free energy of activation; max(dG, 0) without an interior maximum,
-           None if the highest image isn't a transition state, or is where two
-           spin states cross (a kink in the energy, not a saddle point)"""
-    out = {"temperature": temperature}
-    gibbs = {}
+                overall, threshold=50.0, ts=None):
+    """Frequencies of each reactant/product molecule (relaxed on its own, in its
+    own spin state) and of the transition state: `ts`, the (atoms, check result)
+    from refine_ts, else the band's highest interior image (band's own
+    calculator). A highest image where two spin states cross is a kink in the
+    energy, not a saddle point."""
+    out = {}
     for side, atoms, frags, mults, smiles in (
             ("reactants", images[0], fr_r, m_r, overall.get("reactants") or []),
             ("products", images[-1], fr_p, m_p, overall.get("products") or [])):
@@ -685,34 +680,20 @@ def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
                 set_state(sub, 0, mults[i] if mults else None)
             relax(sub, calc, fmax=0.01)
             r = freq_check(sub, calc, threshold)
-            r["G"] = free_energy(sub, sub.get_potential_energy(), r["freqs"],
-                                 sub.info["mult"], temperature)
             r["smiles"] = label_fragments(atoms, frags, smiles)[i]
             r["mult"] = sub.info["mult"]
             rows.append(r)
         out[side] = rows
-        # the charges of separate ions aren't known, so neither is their energy
-        gibbs[side] = sum(r["G"] for r in rows) if mults or len(frags) == 1 else np.nan
-    dG = gibbs["products"] - gibbs["reactants"]
-    Ga = max(dG, 0.0)
     top = int(np.argmax(E))
     if 0 < top < len(images) - 1:
         refined = ts is not None
         if refined:
             atoms, r = ts
             r["atoms"] = atoms.todict()
-            ts_mult = atoms.info["mult"]
         else:
-            atoms = images[top].copy()
-            r = freq_check(atoms, band_calc, threshold)
-            ts_mult = images[top].info.get("band_mult", mult)
+            r = freq_check(images[top].copy(), band_calc, threshold)
         crossing = not refined and len(
             {im.info.get("band_mult") for im in images[top - 1:top + 2]}) > 1
-        Ga = np.nan
-        if r["n_imag"] == 1 and not crossing:
-            e = atoms.get_potential_energy() if refined else atoms.info["energy"]
-            r["G"] = free_energy(atoms, e, r["freqs"], ts_mult, temperature, ts=True)
-            Ga = r["G"] - gibbs["reactants"]
         r["image"], r["refined"] = top, refined
         r["verdict"] = ("spin states cross here (not a saddle point)" if crossing else
                         "transition state" if r["n_imag"] == 1 else
@@ -723,7 +704,6 @@ def freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult, calc, band_calc,
     else:
         out["ts"] = {"verdict": "no interior maximum (barrierless / monotonic)",
                      "image": top, "n_imag": None, "imag": [], "freqs": []}
-    out["Ga"], out["dG"] = (float(x) if np.isfinite(x) else None for x in (Ga, dG))
     return out
 
 
@@ -766,7 +746,7 @@ def needs_envelope(m_r, m_p, mult, spin_ok):
 
 
 BAND_KEYS = ("converged", "Ea_iso", "Ea_rev_iso", "E_ts_iso", "well", "intermediates",
-             "band_flags", "Ea_neb", "Ga", "dG")
+             "band_flags", "Ea_neb")
 
 
 def analyse_band(images, E, path, image_mults, converged, overall, tol=0.1):
@@ -990,7 +970,7 @@ def determine_best(results):
 def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
                 trajectory=None, logfile=None, separate_products=True,
                 spin_envelope=True, freq=False, freq_threshold=50.0, batch=True,
-                refine_ts=False, temperature=298.15):
+                refine_ts=False):
     """Endpoint relaxation, NEB and checks for ONE pathway (see run_all);
     returns its result record."""
     reactants, products = v["reactants"], v["products"]
@@ -1105,9 +1085,7 @@ def neb_pathway(v, calc, n_images=5, fmax=0.1, climb=False, steps=500,
     freq_res = None
     if freq:
         freq_res = freq_report(images, E, fr_r, fr_p, m_r, m_p, charge, mult,
-                               calc, band_calc, v["overall"], freq_threshold, ts,
-                               temperature)
-        band["Ga"], band["dG"] = freq_res["Ga"], freq_res["dG"]
+                               calc, band_calc, v["overall"], freq_threshold, ts)
         freq_res["pushed_off_saddle"] = pushed
         bad = [f"{w} {x['smiles']} ({fmt_freq(x)})"
                for w in ("reactants", "products") for x in freq_res[w]
@@ -1196,7 +1174,6 @@ def run_all(
     freq_threshold=50.0,
     batch=True,
     refine_ts=False,
-    temperature=298.15,
     n_procs=1,
     threads_per_proc=None,
 ):
@@ -1222,9 +1199,7 @@ def run_all(
     and product molecule and of the highest image. A molecule with an
     imaginary mode (|nu| > freq_threshold cm^-1) isn't a minimum, so the
     pathway is marked not sane; the highest image should have exactly one
-    (a transition state), which is reported but doesn't change `sane`. Also gives
-    the free energies Ga and dG at `temperature` (K) and 1 bar, relative to the
-    separated reactants (see freq_report); Ea and dE stay electronic energies.
+    (a transition state), which is reported but doesn't change `sane`.
     refine_ts: optimise the highest image to the saddle point with Sella
     (vibrations.refine_ts); Ea is then that of the saddle point and Ea_neb the band's."""
     if not calculator:
@@ -1239,7 +1214,7 @@ def run_all(
     opts = dict(n_images=n_images, fmax=fmax, climb=climb, steps=steps,
                 separate_products=separate_products, spin_envelope=spin_envelope,
                 freq=freq, freq_threshold=freq_threshold, batch=batch,
-                refine_ts=refine_ts, temperature=temperature)
+                refine_ts=refine_ts)
     n = min(int(n_procs or 1), len(items)) if not calculator else 1
     if n > 1:  # pathways in parallel, one process (own calculator) each
         import multiprocessing as mp

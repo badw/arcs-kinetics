@@ -119,7 +119,7 @@ def add_compounds(db, key, smiles, role):
 def best_pathways(ranking, ea_tol):
     """Lowest-Ea pathway plus any within ea_tol (eV) of it (sane ones preferred)."""
     cols = ["pathway", "reactants", "products", "Ea", "dE", "diff", "sane", "kind",
-            "reason", "Ga", "dG"]
+            "reason"]
     sane = ranking[ranking["sane"].astype(bool)]
     if not len(sane):  # nothing sane: a weakly bound complex is the outcome
         weak = weak_pick([row.to_dict() for _, row in ranking.iterrows()])
@@ -127,7 +127,7 @@ def best_pathways(ranking, ea_tol):
             return [{c: weak.get(c) for c in cols}]
     pool = sane if len(sane) else ranking
     best = pool[pool["Ea"] <= pool["Ea"].min() + ea_tol]
-    best = best.astype(object).where(best.notna(), None)  # no Ga: None, not nan
+    best = best.astype(object).where(best.notna(), None)  # None, not nan
     return [{c: row.get(c) for c in cols} for _, row in best.iterrows()]
 
 
@@ -311,7 +311,6 @@ def neb_records(args, paths):
                       spin_envelope=getattr(args, "spin_envelope", True),
                       freq=getattr(args, "freq", True),
                       refine_ts=getattr(args, "refine_ts", True),
-                      temperature=getattr(args, "gibbs_temperature", 298.15),
                       n_procs=getattr(args, "n_cpus", 1))
     ranking = ranking.reset_index(names="pathway")
     new = ranking.to_dict("records")
@@ -320,16 +319,15 @@ def neb_records(args, paths):
             fnum(r["Ea"]), fnum(r["dE"]), r.get("mult"),
             "failed" if r.get("kind") == "failed"
             else "weak" if weak_complex(r, WEAK_MAX) is not None else bool(r["sane"]),
-            kind_label(r), fnum(r.get("Ea_iso")), fnum(r.get("Ga")), fnum(r.get("dG")))
+            kind_label(r), fnum(r.get("Ea_iso")))
            + ((freq_label(r.get("freq")),) if freq else ())
            + ("; ".join(x for x in [weak_note(r) or r.get("reason") or ""]
                         + list(r.get("band_flags") or []) if x),)
            for _, r in ranking.sort_values("Ea").iterrows()],
-          ["#", "pathway", "Ea/eV", "dE/eV", "mult", "sane", "kind", "Ea(sep)/eV", "Ga/eV", "dG/eV"]
+          ["#", "pathway", "Ea/eV", "dE/eV", "mult", "sane", "kind", "Ea(sep)/eV"]
           + (["freq R | P | TS"] if freq else []) + ["note"])
     print("  Ea from the packed reactant complex (image 0); Ea(sep) from the "
-          "separated, relaxed reactants; Ga and dG are free energies (1 bar), also "
-          "from the separated reactants")
+          "separated, relaxed reactants")
     return new
 
 
@@ -590,9 +588,8 @@ def print_best(best):
         print("  no pathway found")
         return
     table([(b["pathway"], fmt_rxn(b["reactants"], b["products"]),
-            fnum(b["Ea"]), fnum(b["dE"]), fnum(b.get("Ga")), fnum(b.get("dG")),
-            kind_label(b)) for b in best],
-          ["#", "pathway", "Ea/eV", "dE/eV", "Ga/eV", "dG/eV", "kind"])
+            fnum(b["Ea"]), fnum(b["dE"]), kind_label(b)) for b in best],
+          ["#", "pathway", "Ea/eV", "dE/eV", "kind"])
 
 
 # --------------------------------------------------------------------------
@@ -945,7 +942,7 @@ def all_steps(db, max_ea, keep="best", ea_tol=0.1, model=None, weak_max=None,
                   "reactants": list(r.get("reactants") or []),
                   "products": list(r.get("products") or []),
                   "Ea": None, "dE": r.get("dE"),
-                  "Ga": r.get("Ga"), "dG": r.get("dG"), "kind": r.get("kind", ""),
+                  "kind": r.get("kind", ""),
                   "problem": ""}
             try:
                 st["Ea"] = float(r["Ea"])
@@ -956,8 +953,6 @@ def all_steps(db, max_ea, keep="best", ea_tol=0.1, model=None, weak_max=None,
                 st["problem"] = f"computed with {entry_model(e)}, not {model}"
             elif bind is not None:
                 st.update(Ea=0.0, dE=bind, kind="weak complex", problem="")
-                if st["dG"] is not None:
-                    st["Ga"] = max(0.0, st["dG"])
             elif not st["problem"] and not r.get("sane"):
                 why = (r.get("reason") or r.get("kind") or "old check").split(";")[0]
                 st["problem"] = f"not sane: {why[:70]}"
@@ -972,10 +967,6 @@ def all_steps(db, max_ea, keep="best", ea_tol=0.1, model=None, weak_max=None,
             if reverse and not st["problem"]:
                 rv = dict(st, reactants=st["products"], products=st["reactants"],
                           direction="reverse")
-                if st["dG"] is not None:
-                    rv["dG"] = -st["dG"]
-                    if st["Ga"] is not None:
-                        rv["Ga"] = max(0.0, st["Ga"] - st["dG"])
                 try:
                     dE = float(st["dE"])
                     if bind is not None:
@@ -1522,10 +1513,10 @@ def fmt_flask(sk, name):
 
 def print_mechanism(steps):
     table([(i + 1, f"{m}x", fmt_rxn(st["reactants"], st["products"]), fnum(st["Ea"]),
-            fnum(st["dE"]), fnum(st["Ga"]), fnum(st["dG"]), st["kind"],
+            fnum(st["dE"]), st["kind"],
             f"{st['source']} #{st['pathway']}")
            for i, (m, st) in enumerate(steps)],
-          ["step", "times", "reaction", "Ea/eV", "dE/eV", "Ga/eV", "dG/eV", "kind",
+          ["step", "times", "reaction", "Ea/eV", "dE/eV", "kind",
            "from run"])
 
 
@@ -1867,7 +1858,6 @@ def cmd_network(args):
                       "mechanism": [dict(st, times=m) for m, st in main["grouped"]],
                       "rate_limiting": main["rate_limiting"],
                       "apparent_barrier": main["apparent_barrier"],
-                      "apparent_barrier_G": main["apparent_barrier_G"],
                       "updated": now()}
             if weak_used:
                 # the same search without weak complexes: every step a sane NEB
@@ -2003,7 +1993,7 @@ def write_tree(path, db, overall, start, goal, name, events, opts):
 
 def report_route(title, seq, start, name):
     """Print a mechanism (steps, flask contents, energy profile) and return
-    {"grouped", "rate_limiting", "apparent_barrier", "apparent_barrier_G"}."""
+    {"grouped", "rate_limiting", "apparent_barrier"}."""
     grouped = []  # collapse repeated consecutive steps
     for st in seq:
         if grouped and grouped[-1][1] is st:
@@ -2025,19 +2015,14 @@ def report_route(title, seq, start, name):
     # point it reaches, relative to the starting flask
     print("\n  energy profile (relative to the start, sum of dE):")
     peak = print_profile(grouped, "Ea", "dE")
-    peak_G = None
-    if all(st["Ga"] is not None and st["dG"] is not None for _, st in grouped):
-        print("\n  free energy profile (1 bar of every species):")
-        peak_G = print_profile(grouped, "Ga", "dG")
     print(f"  rate-limiting step : {fmt_rxn(rls['reactants'], rls['products'])}"
           f"  (Ea = {rls['Ea']:.3f} eV)")
-    return {"grouped": grouped, "rate_limiting": rls, "apparent_barrier": peak,
-            "apparent_barrier_G": peak_G}
+    return {"grouped": grouped, "rate_limiting": rls, "apparent_barrier": peak}
 
 
 def print_profile(grouped, barrier, change):
     """Print where each step of a mechanism peaks and ends; returns the highest
-    peak. barrier, change: "Ea", "dE" or "Ga", "dG"."""
+    peak. barrier, change: the step keys, e.g. "Ea", "dE"."""
     now_, peak, peak_step = 0.0, None, None
     for i, (m, st) in enumerate(grouped):
         for _ in range(m):
@@ -2642,11 +2627,7 @@ def main(argv=None):
                        "molecule is made a true minimum (pushed off symmetric "
                        "saddle points, e.g. NO3 at D3h) and must have no imaginary "
                        "mode (else not sane), and the highest image is checked for "
-                       "exactly one (a transition state); a few seconds per pathway. "
-                       "Free energies (Ga, dG) need it")
-        r.add_argument("--gibbs-temperature", type=float, default=298.15,
-                       help="temperature (K) of the free energies Ga and dG "
-                       "(default 298.15; not the MD's --temperature)")
+                       "exactly one (a transition state); a few seconds per pathway")
         r.add_argument("--no-refine-ts", dest="refine_ts", action="store_false",
                        help="keep the NEB's highest image as the transition state "
                        "instead of optimising it to the saddle point with Sella")

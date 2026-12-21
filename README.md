@@ -33,7 +33,7 @@ flowchart LR
     IN["Two SMILES<br/>A + B"] --> NR["1. Nanoreactor<br/>xtb MD of packed clusters"]
     NR --> AN["2. Analysis<br/>species in the MD frames<br/>→ candidate pathways"]
     AN --> NEB["3. NEB<br/>barrier of each pathway"]
-    NEB --> NA["4. NEB analysis<br/>checks, free energies,<br/>best pathways"]
+    NEB --> NA["4. NEB analysis<br/>checks, frequencies,<br/>best pathways"]
     NA --> DB[("Database")]
     DB -.->|"network: next pairs"| IN
 ```
@@ -122,8 +122,7 @@ flowchart TD
     QC --> FQ
     EA1 --> FQ
     EA2 --> FQ
-    FQ --> G["Free energies Ga, dG<br/>ideal gas, quasi-harmonic, 1 bar"]
-    G --> BEST["Best pathways: lowest Ea and those within --ea-tol,<br/>sane ones first"]
+    FQ --> BEST["Best pathways: lowest Ea and those within --ea-tol,<br/>sane ones first"]
     BEST --> OUT["Database: pair entry and compounds;<br/>bands in trajectories.json"]
 ```
 
@@ -170,9 +169,8 @@ All in eV.
 | --- | --- |
 | `Ea`, `dE` | electronic energies along the NEB, from the packed reactant complex. `Ea` is that of the saddle point refined with [Sella](https://github.com/zadorlab/sella), if it has one imaginary mode and connects the two ends (else the NEB's highest image); `--no-refine-ts` turns this off |
 | `Ea(sep)` | the same barrier from the separated reactants |
-| `Ga`, `dG` | free energies at `--gibbs-temperature` (298.15 K) and 1 bar, from the separated reactants (ideal gas, quasi-harmonic) |
 
-The network search chooses steps by `Ea`; `Ga` and `dG` are reported alongside.
+The network search chooses steps by `Ea`.
 
 ### Troubleshooting
 

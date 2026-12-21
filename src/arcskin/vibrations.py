@@ -1,6 +1,6 @@
 """
 Harmonic frequencies: is a structure a true minimum, or a transition state?
-Plus what follows from them: free energies and refined transition states.
+Plus what follows from them: true minima and refined transition states.
 
 The bonding check in neb.diagnose only asks whether a relaxed structure
 kept its bonds. This module looks at the curvature instead: a minimum has no
@@ -21,13 +21,8 @@ loose complexes, give small spurious imaginary values.
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 from ase import units
-from ase.thermochemistry import IdealGasThermo
-from pymatgen.core import Molecule
-from pymatgen.symmetry.analyzer import PointGroupAnalyzer
 
 from arcskin.calculators import BandCalculator, can_batch, own_copy, set_state
 from arcskin.relaxation import batch_relax, converged, geometry_bonds, relax
@@ -121,26 +116,6 @@ def _summary(nu, threshold):
     imag = [float(x) for x in nu if x < -threshold]
     return {"freqs": [float(x) for x in nu], "n_imag": len(imag), "imag": imag,
             "lowest": float(nu.min()) if len(nu) else None}
-
-
-def free_energy(atoms, energy, freqs, mult, temperature=298.15, ts=False):
-    """Gibbs energy (eV) of a gas-phase species at 1 bar: ideal gas, rigid rotor,
-    harmonic oscillator. Modes below 100 cm^-1 are raised to that (Truhlar's
-    quasi-harmonic correction); for a transition state (ts) the reaction
-    coordinate, i.e. the lowest mode, is left out."""
-    n = len(atoms)
-    geometry = ("monatomic" if n == 1 else
-                "linear" if len(freqs) == 3 * n - 5 else "nonlinear")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # pymatgen: casting complex to real
-        sigma = 1 if n == 1 else PointGroupAnalyzer(
-            Molecule(atoms.get_chemical_symbols(), atoms.positions),
-            tolerance=0.1).get_rotational_symmetry_number()
-    modes = np.maximum(np.abs(sorted(freqs)[1 if ts else 0:]), 100) * units.invcm
-    return float(IdealGasThermo(
-        modes, geometry, potentialenergy=energy, atoms=atoms, symmetrynumber=sigma,
-        spin=(mult - 1) / 2, vib_selection="all",
-    ).get_gibbs_energy(temperature, 1e5, verbose=False))
 
 
 def _both_ways(atoms, mode, step=0.15):
