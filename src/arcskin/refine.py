@@ -47,36 +47,50 @@ def energy(atoms, calc, mults):
     return a.get_potential_energy()
 
 
-def refine_record(rec, calc, cheap, reoptimise=False, threshold=50.0):
+def refine_record(rec, calc, cheap, reoptimise=False, threshold=50.0, log=print,
+                  logfile=None):
     """Ea and dE (eV, from the reactant complex, as in the NEB) of one stored
     NEB record with `calc`, next to those of the screening model `cheap` at the
     stored geometries (which also gives the products' spin states when
-    reoptimising)."""
+    reoptimising). `log` reports each stage; `logfile` gets the optimizers'
+    steps ('-' for the screen)."""
     R, ts, P = stationary_points(rec)
     env = rec.get("spin_envelope") or [rec.get("mult") or R.info.get("mult", 1)]
     mult = lambda a: [a.info.get("mult") or env[0]] if len(env) == 1 else env  # noqa: E731
     out = {"notes": []}
+    names = ("reactant end", "transition state", "product end")
+    log("single points with the screening model")
     out["Ea_screen"], out["dE_screen"] = barrier(
         *[None if a is None else energy(a, cheap, mult(a)) for a in (R, ts, P)])
     if reoptimise:
         ends = [geometry_bonds(R), geometry_bonds(P)]
-        relax(R, SpinEnvelope(calc, env) if len(env) > 1 else own_copy(calc))
+        log("relaxing the reactant end")
+        relax(R, SpinEnvelope(calc, env) if len(env) > 1 else own_copy(calc),
+              logfile=logfile)
         frags = fragments(len(P), ends[1])
         charge = int(P.info.get("charge", 0))
+        log(f"relaxing the product end ({len(frags)} molecule(s), one at a time)")
         relax_fragments(P, frags, fragment_mults(P, frags, cheap), calc)
         set_state(P, charge, R.info.get("mult"))
         for side, a, b in (("reactant", R, ends[0]), ("product", P, ends[1])):
             if geometry_bonds(a) != b:
                 out["notes"].append(f"{side} end changed its bonds on relaxation")
         if ts is not None:
+            log("re-optimising the transition state (Sella), then its Hessian "
+                "and a relaxation either way to check what it connects")
             new, res = refine_ts(ts, ts.info.get("mult") or env[0], calc,
-                                 [geometry_bonds(R), geometry_bonds(P)], threshold)
+                                 [geometry_bonds(R), geometry_bonds(P)], threshold,
+                                 logfile=logfile)
             if new is None:
                 out["notes"].append(f"transition state not re-optimised ({res}); "
                                     f"single point at the screening one")
             else:
                 ts, out["imag"] = new, abs(float(res["imag"][0]))
-    e = [None if a is None else energy(a, calc, mult(a)) for a in (R, ts, P)]
+    e = []
+    for name, a in zip(names, (R, ts, P)):
+        if a is not None:
+            log(f"single point: {name}")
+        e.append(None if a is None else energy(a, calc, mult(a)))
     out["Ea"], out["dE"] = barrier(*e)
     out["ts"] = None if ts is None else ts.todict()
     return out

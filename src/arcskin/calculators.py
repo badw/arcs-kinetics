@@ -79,6 +79,10 @@ def get_calculator(model=None, threads=None):
 
         torch.set_num_threads(threads)
     model = model or DEFAULT_MODEL
+    if threads and is_dft(model):  # PySCF's OpenMP threads too
+        from pyscf import lib
+
+        lib.num_threads(threads)
     if model not in _calcs:
         if ":" in model:
             _calcs[model] = resolve_name(model)()

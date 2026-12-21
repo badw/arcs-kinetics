@@ -2507,9 +2507,22 @@ def cmd_refine(args):
     db = open_db(args)
     done = db.table("refined")
     want = skeleton(args.containing) if args.containing else None
-    sel = [st for st in reasonable_steps(db, args.max_ea, args.steps, args.ea_tol,
-                                         model=args.screen_model)
-           if not want or want in {skeleton(x) for x in st["reactants"] + st["products"]}]
+    steps = [st for st in all_steps(db, args.max_ea, args.steps, args.ea_tol,
+                                    model=args.screen_model, reverse=True)
+             if not want or want in {skeleton(x) for x in st["reactants"] + st["products"]}]
+    # one band for both directions: refine it if either one is usable
+    band = lambda st: (st["source"], str(st["pathway"]))  # noqa: E731
+    usable = {band(st) for st in steps if not st["problem"]}
+    steps = [st for st in steps if st["direction"] == "forward"]
+    sel = [st for st in steps if band(st) in usable]
+    skipped = [st for st in steps if band(st) not in usable]
+    if skipped and (args.list or not sel):
+        section("steps not refined")
+        table([(st["source"], fmt_rxn(st["reactants"], st["products"]), fnum(st["Ea"]),
+                st["problem"]) for st in skipped],
+              ["from", "step", f"Ea {args.screen_model}", "why"])
+        print("  (refine takes the steps the network can use, either way round; e.g. raise --max-ea, "
+              "or --screen-model for steps found with another model)")
     if args.ids:
         sel = [sel[i] for i in args.ids if 0 <= i < len(sel)]
     key = lambda st: ((Query().source == st["source"])  # noqa: E731
@@ -2527,7 +2540,9 @@ def cmd_refine(args):
             try:
                 res = refine_record(stored_record(db, st["source"], st["pathway"],
                                                   args.screen_model),
-                                    calc, cheap, args.reoptimise)
+                                    calc, cheap, args.reoptimise,
+                                    log=lambda m: log(f"  {m}"),
+                                    logfile="-" if args.verbose else None)
             except Exception as e:  # keep going with the other steps
                 log(f"FAILED: {type(e).__name__}: {e}")
                 continue
@@ -2586,7 +2601,7 @@ def main(argv=None):
         r.add_argument("--num-runs", type=int, default=4, help="number of nanoreactor seeds")
         r.add_argument("--min-dist", type=float, default=2.2)
         r.add_argument("--temperature", type=int, default=1200)
-        r.add_argument("--time", type=float, default=5.0, help="MD time (ps)")
+        r.add_argument("--time", type=float, default=10.0, help="MD time (ps, default 10)")
         r.add_argument("--skip-step", type=int, default=10)
         r.add_argument("--n-cpus", type=int, default=4)
         r.add_argument("--n-images", type=int, default=16)
@@ -2782,7 +2797,7 @@ def main(argv=None):
                     help="relax the ends and re-optimise the transition state "
                     "(Sella) at --model; default: single points at the screening "
                     "geometries")
-    rf.add_argument("--max-ea", type=float, default=1.0,
+    rf.add_argument("--max-ea", type=float, default=2.0,
                     help="only steps with Ea up to this (eV, screening model)")
     rf.add_argument("--steps", choices=["best", "tol", "all"], default="best",
                     help="pathways per pair run, as in `network`")
@@ -2793,6 +2808,8 @@ def main(argv=None):
     rf.add_argument("--list", action="store_true",
                     help="show the steps and any stored results; run nothing")
     rf.add_argument("--redo", action="store_true", help="recompute stored results")
+    rf.add_argument("-v", "--verbose", action="store_true",
+                    help="also print every optimizer step (with --reoptimise)")
     rf.set_defaults(func=cmd_refine)
 
     fq = sub.add_parser("freq", help="relax species and check they are true minima "

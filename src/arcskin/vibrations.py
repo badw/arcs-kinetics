@@ -151,7 +151,8 @@ def _both_ways(atoms, mode, step=0.15):
     return out
 
 
-def refine_ts(image, mult, calc, ends, threshold=THRESHOLD, fmax=0.01, steps=200):
+def refine_ts(image, mult, calc, ends, threshold=THRESHOLD, fmax=0.01, steps=200,
+              logfile=None):
     """Optimise a NEB's highest image to the saddle point with Sella, on one spin
     state. It must have exactly one imaginary mode, and relaxing to either side
     of it must give the bonds of the NEB's `ends`. Returns (atoms, check result),
@@ -160,7 +161,8 @@ def refine_ts(image, mult, calc, ends, threshold=THRESHOLD, fmax=0.01, steps=200
 
     ts = set_state(image.copy(), image.info.get("charge", 0), mult)
     try:
-        relax(ts, own_copy(calc), fmax, steps, optimizer=Sella, order=1, eta=0.01)
+        relax(ts, own_copy(calc), fmax, steps, optimizer=Sella, logfile=logfile,
+              order=1, eta=0.01)
         if not converged(ts, fmax):
             return None, f"not converged in {steps} steps"
         nu, modes = normal_modes(ts, hessian(ts, calc))
