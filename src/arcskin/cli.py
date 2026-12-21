@@ -2487,6 +2487,79 @@ def cmd_steps(args):
     table([row(i, d) for i, d in enumerate(done)], head)
 
 
+def stored_record(db, source, pathway, model):
+    """The NEB record behind a step from all_steps."""
+    if ":" in source:  # proposed:key / decomposed:key
+        origin, key = source.split(":", 1)
+        return next((d["neb"] for d in db.table("proposals").all()
+                     if d["key"] == key and d.get("origin", "proposed") == origin
+                     and d.get("model") == model and d.get("neb")), None)
+    return next((r for r in (get_entry(db, source) or {}).get("neb") or []
+                 if str(r.get("pathway")) == str(pathway)), None)
+
+
+def cmd_refine(args):
+    """Recompute the barriers of the usable steps found with --screen-model at
+    the level of --model, and compare the two. Results go in the 'refined'
+    table; steps already refined are skipped (unless --redo)."""
+    from arcskin.refine import refine_record
+
+    db = open_db(args)
+    done = db.table("refined")
+    want = skeleton(args.containing) if args.containing else None
+    sel = [st for st in reasonable_steps(db, args.max_ea, args.steps, args.ea_tol,
+                                         model=args.screen_model)
+           if not want or want in {skeleton(x) for x in st["reactants"] + st["products"]}]
+    if args.ids:
+        sel = [sel[i] for i in args.ids if 0 <= i < len(sel)]
+    key = lambda st: ((Query().source == st["source"])  # noqa: E731
+                      & (Query().pathway == str(st["pathway"]))
+                      & (Query().model == args.model)
+                      & (Query().reoptimise == args.reoptimise))
+    how = "re-optimised" if args.reoptimise else "single points"
+    if not args.list:
+        calc, cheap = get_calculator(args.model), get_calculator(args.screen_model)
+        for i, st in enumerate(sel):
+            if done.get(key(st)) and not args.redo:
+                continue
+            log(f"[{i + 1}/{len(sel)}] {fmt_rxn(st['reactants'], st['products'])}  "
+                f"({args.model}, {how})")
+            try:
+                res = refine_record(stored_record(db, st["source"], st["pathway"],
+                                                  args.screen_model),
+                                    calc, cheap, args.reoptimise)
+            except Exception as e:  # keep going with the other steps
+                log(f"FAILED: {type(e).__name__}: {e}")
+                continue
+            done.upsert(jsanitize({"source": st["source"], "pathway": str(st["pathway"]),
+                                   "model": args.model, "reoptimise": args.reoptimise,
+                                   "screen_model": args.screen_model,
+                                   "reactants": st["reactants"],
+                                   "products": st["products"], **res}, strict=False),
+                        key(st))
+    rows, pairs = [], []
+    for i, st in enumerate(sel):
+        r = done.get(key(st)) or {}
+        if r:
+            pairs.append((r["Ea_screen"], r["Ea"]))
+        rows.append((i, fmt_rxn(st["reactants"], st["products"]),
+                     fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea")),
+                     fnum(r["Ea"] - r["Ea_screen"]) if r else "-",
+                     fnum(r.get("dE_screen")), fnum(r.get("dE")),
+                     "; ".join(r.get("notes") or []) if r else "not refined"))
+    section(f"{args.screen_model} vs {args.model} ({how}), eV from the reactant complex")
+    table(rows, ["#", "step", f"Ea {args.screen_model}", f"Ea {args.model}", "dEa",
+                 f"dE {args.screen_model}", f"dE {args.model}", "notes"])
+    if pairs:
+        import pandas as pd
+
+        a, b = np.array(pairs).T
+        print(f"\n  {len(pairs)} refined: mean |dEa| {np.abs(b - a).mean():.3f} eV, "
+              f"max {np.abs(b - a).max():.3f} eV"
+              + (f", rank correlation of Ea {pd.Series(a).corr(pd.Series(b), 'spearman'):.2f}"
+                 if len(pairs) > 2 else ""))
+
+
 def cmd_show(args):
     entry = get_entry(TinyDB(args.db), reaction_key(args.smiles1, args.smiles2))
     if not entry:
@@ -2697,6 +2770,30 @@ def main(argv=None):
     sp.add_argument("--dir", help="where proposed/ and decomposed/ logs go (default: .)")
     run_options(sp)
     sp.set_defaults(func=cmd_steps)
+
+    rf = sub.add_parser("refine", help="recompute the barriers of the usable steps "
+                        "at a higher level (e.g. Skala DFT) and compare")
+    rf.add_argument("--model", default="skala-1.1",
+                    help="higher level (default skala-1.1, basis def2-tzvp; "
+                    "e.g. skala-1.1/def2-svp is faster)")
+    rf.add_argument("--screen-model", default=DEFAULT_MODEL,
+                    help=f"model the steps were found with (default {DEFAULT_MODEL})")
+    rf.add_argument("--reoptimise", action="store_true",
+                    help="relax the ends and re-optimise the transition state "
+                    "(Sella) at --model; default: single points at the screening "
+                    "geometries")
+    rf.add_argument("--max-ea", type=float, default=1.0,
+                    help="only steps with Ea up to this (eV, screening model)")
+    rf.add_argument("--steps", choices=["best", "tol", "all"], default="best",
+                    help="pathways per pair run, as in `network`")
+    rf.add_argument("--ea-tol", type=float, default=0.1)
+    rf.add_argument("--containing", metavar="SMILES",
+                    help="only steps with this species on either side")
+    rf.add_argument("--ids", type=int, nargs="+", help="only these (numbers from --list)")
+    rf.add_argument("--list", action="store_true",
+                    help="show the steps and any stored results; run nothing")
+    rf.add_argument("--redo", action="store_true", help="recompute stored results")
+    rf.set_defaults(func=cmd_refine)
 
     fq = sub.add_parser("freq", help="relax species and check they are true minima "
                         "(harmonic frequencies)")

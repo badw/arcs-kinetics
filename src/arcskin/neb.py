@@ -407,7 +407,7 @@ def make_endpoints(
 
     Z = reac.numbers
     contact = {
-        tuple(map(int, b)): float(contact_distance(Z[b[0]], Z[b[1]], **fit))
+        "-".join(map(str, b)): float(contact_distance(Z[b[0]], Z[b[1]], **fit))
         for b in list(fb) + list(bb)
     }
     for a in (reac, prod):

@@ -1,4 +1,5 @@
 import pytest
+from monty.json import jsanitize
 from ase import units
 from ase.build import molecule
 
@@ -6,6 +7,7 @@ from arcskin.calculators import get_calculator, is_open_shell, set_state
 from arcskin.vibrations import free_energy
 from arcskin.nanoreactor_analysis import AnalyseNanoReactor
 from arcskin.neb import make_checked_endpoints, make_endpoints, neb_pathway
+from arcskin.refine import refine_record
 from arcskin.relaxation import batch_relax, geometry_bonds, relax
 from arcskin.spin import unpaired_electrons
 
@@ -62,6 +64,11 @@ def test_refined_transition_state():
     assert rec["Ea"] == pytest.approx(rec["Ea_neb"], abs=0.02)
     assert 0.3 < rec["dG"] - path["diff"] < 0.8
     assert 0.3 < rec["Ga"] - rec["Ea_iso"] < 0.8
+    # refining with the same model, from the record as stored, reproduces it
+    calc = get_calculator("aimnet2nse")
+    res = refine_record(jsanitize(rec, strict=False), calc, calc)
+    assert res["Ea"] == pytest.approx(res["Ea_screen"], abs=1e-4)
+    assert res["Ea"] == pytest.approx(rec["Ea"], abs=1e-3)
 
 
 def test_custom_calculator():

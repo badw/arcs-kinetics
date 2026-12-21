@@ -54,7 +54,7 @@ def to_atoms(d) -> Atoms:
     stored energy (info['energy']) and forces, if any."""
     if isinstance(d, Atoms):
         return d
-    d = dict(d)
+    d = {k: np.asarray(v) if isinstance(v, list) else v for k, v in d.items()}
     forces = d.pop("forces", None)
     atoms = Atoms.fromdict(d)
     energy = atoms.info.get("energy")

@@ -22,6 +22,96 @@ cd arcs-kinetics
 pip install . 
 ```
 
+### How arcskin works
+
+#### Overview
+
+`arcskin run A B` takes one pair of molecules through the four stages below. `arcskin network` repeats this for pair after pair until steps with low enough barriers connect the overall reaction.
+
+```mermaid
+flowchart LR
+    IN["Two SMILES<br/>A + B"] --> NR["1. Nanoreactor<br/>xtb MD of packed clusters"]
+    NR --> AN["2. Analysis<br/>species in the MD frames<br/>→ candidate pathways"]
+    AN --> NEB["3. NEB<br/>barrier of each pathway"]
+    NEB --> NA["4. NEB analysis<br/>checks, free energies,<br/>best pathways"]
+    NA --> DB[("Database")]
+    DB -.->|"network: next pairs"| IN
+```
+
+#### Network search (`arcskin network`)
+
+```mermaid
+flowchart TD
+    R["Overall reaction<br/>e.g. 2 NO + O2 → 2 NO2"] --> E["Explore the flask: every state reachable<br/>with usable steps in the database (Ea ≤ --max-ea)"]
+    E --> D{"Products<br/>reached?"}
+    D -->|"yes"| M["Report the mechanism with the<br/>lowest rate-limiting barrier"]
+    D -->|"yes, with --best"| P
+    D -->|"no"| P["Proposed steps: NEB of A + B → exactly<br/>the products still missing"]
+    P --> X["Decompositions: NEB of every<br/>one-bond split X → A + B"]
+    X --> G["Next generation: pairs that can meet<br/>in a reachable flask and have not been run"]
+    G --> MD["Start the MD of every pair<br/>in the generation at once"]
+    MD --> RUN["Each pair: analysis, NEB, NEB analysis<br/>(pathways that complete the reaction first)"]
+    RUN --> E
+    G -->|"none left, or --max-runs /<br/>--max-generations reached"| M
+```
+
+#### 1. Nanoreactor (`nanoreactor_run.py`)
+
+```mermaid
+flowchart TD
+    S["SMILES A, B"] --> EMB["Embed each molecule in 3D<br/>RDKit ETKDG + MMFF"]
+    EMB --> PACK["Pack --num-molecules copies of each into a sphere,<br/>randomly rotated, ≥ --min-dist apart;<br/>--num-runs different clusters (seeds)"]
+    S --> SPIN["Charge and unpaired electrons:<br/>triplets such as O2 keep theirs, radicals pair up"]
+    PACK --> XTB["xtb MD of every seed at once, 1 thread each:<br/>GFN2-xTB, NVT at --temperature for --time ps,<br/>confining wall, 3000 K electronic temperature"]
+    SPIN --> XTB
+    XTB --> TJ["Frames every 5 fs → trajectories.json<br/>(xtb seed folders then deleted)"]
+```
+
+#### 2. Analysis (`nanoreactor_analysis.py`)
+
+```mermaid
+flowchart TD
+    F["MD frames<br/>every --skip-step-th"] --> RF["Relax each frame<br/>batch_relax, --frame-model"]
+    RF --> SPL["Split into molecules<br/>OpenBabel bond perception"]
+    SPL --> RM["Relax each molecule on its own<br/>batch_relax"]
+    RM --> SYM["Symmetrise with pymatgen,<br/>SMILES from OpenBabel"]
+    SYM --> FIL["Keep new species that fit in A + B;<br/>merge duplicates: InChIKey, Morgan similarity"]
+    FIL --> COMB["Pathways: sets of species that use<br/>exactly the atoms of A + B"]
+    COMB --> EN["Energy of each species: relaxed alone,<br/>in its ground spin state, --model"]
+    EN --> PW["Candidate pathways A + B → products<br/>with reaction energy dE"]
+```
+
+#### 3. NEB (`neb.py`)
+
+```mermaid
+flowchart TD
+    PW["Pathway<br/>A + B → C + D"] --> MAP["Atom mapping:<br/>fewest bonds broken and formed"]
+    MAP --> ENDS["Endpoints: products embedded once, each reactant<br/>Kabsch-aligned onto them, placed at contact distance"]
+    ENDS --> SP["Spin: ground multiplicity of each molecule;<br/>lowest total spin both sides reach;<br/>if radicals form or recombine, follow the lower of 2 spin states"]
+    SP --> REL["Relax the ends: reactant complex together,<br/>product molecules one at a time"]
+    REL --> MIN["Frequencies: push every molecule<br/>off saddle points to a true minimum"]
+    MIN --> BAND["NEB: IDPP interpolation, FIRE,<br/>then climbing image; --n-images, --fmax"]
+    BAND --> TS["Sella: optimise the highest image to the<br/>saddle point; skip with --no-refine-ts"]
+```
+
+#### 4. NEB analysis (`neb.py`, `vibrations.py`)
+
+```mermaid
+flowchart TD
+    B["Converged band<br/>and refined TS"] --> DG["Bonds of the relaxed ends vs. the SMILES:<br/>barrier / barrierless / unbound / rearranged"]
+    B --> QC["Band checks: convergence, wells, intermediates,<br/>spin changes; no interior maximum → Ea = max(dE, 0)"]
+    B --> TSC{"Refined TS has one imaginary<br/>mode and connects the ends?"}
+    TSC -->|"yes"| EA1["Ea from the saddle point"]
+    TSC -->|"no"| EA2["Ea from the NEB's highest image"]
+    DG --> FQ["Frequencies of every molecule and the TS:<br/>an imaginary mode in a molecule → not sane"]
+    QC --> FQ
+    EA1 --> FQ
+    EA2 --> FQ
+    FQ --> G["Free energies Ga, dG<br/>ideal gas, quasi-harmonic, 1 bar"]
+    G --> BEST["Best pathways: lowest Ea and those within --ea-tol,<br/>sane ones first"]
+    BEST --> OUT["Database: pair entry and compounds;<br/>bands in trajectories.json"]
+```
+
 ### Calculators
 
 Choose the calculator for relaxations and NEBs with `--model` (see `arcskin/calculators.py`):
@@ -40,6 +130,16 @@ arcskin neb "O=S(=O)=O" "O" --all --model skala-1.1/def2-svp --n-images 5 --no-f
 ```
 
 This replaces the NEB results stored for that pair; use a copy of the database (`--db`) to keep both.
+
+To screen with AIMNet2 and refine with DFT, keep the AIMNet2 results and recompute only the usable steps' barriers (Ea ≤ `--max-ea`) with `arcskin refine`:
+
+```
+arcskin refine --list                                  # the steps, and any results so far
+arcskin refine --model skala-1.1/def2-svp              # single points at the AIMNet2 geometries
+arcskin refine --model skala-1.1 --reoptimise --ids 0  # relax the ends, re-optimise the TS (Sella)
+```
+
+Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. `--reoptimise` uses the method's own Hessian, so with DFT it costs far more than single points. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
 
 ### Energies reported
 
