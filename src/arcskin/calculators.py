@@ -166,16 +166,15 @@ class SpinEnvelope(Calculator):
                   system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         charge = int(self.atoms.info.get("charge", 0))
-        best = None
-        for m, calc in zip(self.mults, self.calcs):
-            a = self.atoms.copy()
-            set_state(a, charge, m)
+        runs = []
+        for m, calc in zip(self.mults, self.calcs):  # each caches its own results
+            a = set_state(self.atoms.copy(), charge, m)
             a.calc = calc
-            e = float(a.get_potential_energy())
-            if best is None or e < best[0]:
-                best = (e, a.get_forces().copy(), m)
-        e, f, self.mult = best
-        self.results = {"energy": e, "free_energy": e, "forces": f}
+            runs.append((float(a.get_potential_energy()), m, a))
+        e, self.mult, a = min(runs, key=lambda r: r[0])
+        self.results = {"energy": e, "free_energy": e}
+        if "forces" in properties:  # only the lower state's (a DFT gradient is costly)
+            self.results["forces"] = a.get_forces().copy()
 
 
 def batch_eval(calc, positions, numbers, charge, mults):

@@ -2528,26 +2528,25 @@ def cmd_refine(args):
     key = lambda st: ((Query().source == st["source"])  # noqa: E731
                       & (Query().pathway == str(st["pathway"]))
                       & (Query().model == args.model)
-                      & (Query().reoptimise == args.reoptimise))
-    how = "re-optimised" if args.reoptimise else "single points"
+                      & (Query().reoptimise == True))  # noqa: E712 (not old single points)
     if not args.list:
         calc, cheap = get_calculator(args.model), get_calculator(args.screen_model)
         for i, st in enumerate(sel):
             if done.get(key(st)) and not args.redo:
                 continue
             log(f"[{i + 1}/{len(sel)}] {fmt_rxn(st['reactants'], st['products'])}  "
-                f"({args.model}, {how})")
+                f"({args.model})")
             try:
                 res = refine_record(stored_record(db, st["source"], st["pathway"],
                                                   args.screen_model),
-                                    calc, cheap, args.reoptimise,
+                                    calc, cheap,
                                     log=lambda m: log(f"  {m}"),
                                     logfile="-" if args.verbose else None)
             except Exception as e:  # keep going with the other steps
                 log(f"FAILED: {type(e).__name__}: {e}")
                 continue
             done.upsert(jsanitize({"source": st["source"], "pathway": str(st["pathway"]),
-                                   "model": args.model, "reoptimise": args.reoptimise,
+                                   "model": args.model, "reoptimise": True,
                                    "screen_model": args.screen_model,
                                    "reactants": st["reactants"],
                                    "products": st["products"], **res}, strict=False),
@@ -2562,7 +2561,7 @@ def cmd_refine(args):
                      fnum(r["Ea"] - r["Ea_screen"]) if r else "-",
                      fnum(r.get("dE_screen")), fnum(r.get("dE")),
                      "; ".join(r.get("notes") or []) if r else "not refined"))
-    section(f"{args.screen_model} vs {args.model} ({how}), eV from the reactant complex")
+    section(f"{args.screen_model} vs {args.model} (re-optimised), eV from the reactant complex")
     table(rows, ["#", "step", f"Ea {args.screen_model}", f"Ea {args.model}", "dEa",
                  f"dE {args.screen_model}", f"dE {args.model}", "notes"])
     if pairs:
@@ -2793,10 +2792,6 @@ def main(argv=None):
                     "e.g. skala-1.1/def2-svp is faster)")
     rf.add_argument("--screen-model", default=DEFAULT_MODEL,
                     help=f"model the steps were found with (default {DEFAULT_MODEL})")
-    rf.add_argument("--reoptimise", action="store_true",
-                    help="relax the ends and re-optimise the transition state "
-                    "(Sella) at --model; default: single points at the screening "
-                    "geometries")
     rf.add_argument("--max-ea", type=float, default=2.0,
                     help="only steps with Ea up to this (eV, screening model)")
     rf.add_argument("--steps", choices=["best", "tol", "all"], default="best",
@@ -2809,7 +2804,7 @@ def main(argv=None):
                     help="show the steps and any stored results; run nothing")
     rf.add_argument("--redo", action="store_true", help="recompute stored results")
     rf.add_argument("-v", "--verbose", action="store_true",
-                    help="also print every optimizer step (with --reoptimise)")
+                    help="also print every optimizer step")
     rf.set_defaults(func=cmd_refine)
 
     fq = sub.add_parser("freq", help="relax species and check they are true minima "

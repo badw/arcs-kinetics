@@ -152,11 +152,11 @@ To screen with AIMNet2 and refine with DFT, keep the AIMNet2 results and recompu
 
 ```
 arcskin refine --list                                  # the steps, and any results so far
-arcskin refine --model skala-1.1/def2-svp              # single points at the AIMNet2 geometries
-arcskin refine --model skala-1.1 --reoptimise --ids 0  # relax the ends, re-optimise the TS (Sella)
+arcskin refine --model skala-1.1/def2-svp --ids 0 2   # these steps, with the faster basis
+arcskin refine -v                                      # all of them; print every optimizer step
 ```
 
-Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. `--reoptimise` uses the method's own Hessian, so with DFT it costs far more than single points. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
+Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. Each step's ends are relaxed and its transition state re-optimised (Sella) with `--model`, and checked with that method's Hessian and a relaxation either way: a few hundred DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
 
 ### Energies reported
 
