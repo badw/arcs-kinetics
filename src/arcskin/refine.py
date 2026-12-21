@@ -31,6 +31,19 @@ def stationary_points(rec):
     return images[0], ts, images[-1]
 
 
+def resample(images, n):
+    """`n` interior images spaced evenly along a band (linear in between)."""
+    X = np.array([im.positions for im in images]).reshape(len(images), -1)
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
+    t = np.linspace(0, s[-1], n + 2)[1:-1]
+    out = []
+    for x in np.column_stack([np.interp(t, s, X[:, j]) for j in range(X.shape[1])]):
+        im = images[0].copy()
+        im.positions = x.reshape(-1, 3)
+        out.append(im)
+    return out
+
+
 def barrier(e_r, e_ts, e_p):
     """(Ea, dE); without a transition state Ea = max(dE, 0)."""
     dE = e_p - e_r
@@ -44,12 +57,13 @@ def energy(atoms, calc, mults):
     return a.get_potential_energy()
 
 
-def refine_record(rec, calc, cheap, sella=True, fmax=0.1, steps=300,
-                  threshold=50.0, log=print, logfile=None):
+def refine_record(rec, calc, cheap, sella=True, n_images=None, fmax=0.1, steps=300,
+                  ts_fmax=0.01, ts_steps=200, threshold=50.0, log=print, logfile=None):
     """Ea and dE (eV, from the reactant complex, as in the NEB) of one stored
     NEB record with `calc`, next to those of the screening model `cheap` at the
     stored geometries (which also gives the products' spin states). `log`
-    reports each stage; `logfile` gets the optimizers' steps ('-': screen)."""
+    reports each stage; `logfile` gets the optimizers' steps ('-': screen).
+    n_images: interior NEB images (default: as many as the stored band)."""
     images = [to_atoms(d) for d in rec["images"]]
     R, ts, P = stationary_points(rec)
     env = rec.get("spin_envelope") or [rec.get("mult") or R.info.get("mult", 1)]
@@ -72,10 +86,12 @@ def refine_record(rec, calc, cheap, sella=True, fmax=0.1, steps=300,
         if geometry_bonds(a) != b:
             out["notes"].append(f"{side} end changed its bonds on relaxation")
 
-    log(f"NEB ({len(images) - 2} images, climbing image, fmax {fmax}), "
+    n = n_images or len(images) - 2
+    guess = images[1:-1] if n == len(images) - 2 else resample(images, n)
+    guess = [set_state(im, charge, R.info.get("mult")) for im in guess]
+    log(f"NEB ({n} images, climbing image, fmax {fmax}, up to {steps} steps), "
         f"starting from the screening band")
     stats = {}
-    guess = [set_state(im, charge, R.info.get("mult")) for im in images[1:-1]]
     images, E, Ea, dE = run_neb(R, P, band, fmax=fmax, steps=steps, logfile=logfile,
                                 stats=stats, guess=guess)
     top = int(np.argmax(E))
@@ -93,7 +109,7 @@ def refine_record(rec, calc, cheap, sella=True, fmax=0.1, steps=300,
             "Hessian and a relaxation either way to check what it connects")
         new, res = refine_ts(ts, getattr(ts.calc, "mult", None) or env[0], calc,
                              [geometry_bonds(images[0]), geometry_bonds(images[-1])],
-                             threshold, logfile=logfile)
+                             threshold, ts_fmax, ts_steps, logfile=logfile)
         if new is None:
             out["notes"].append(f"transition state not refined ({res}); Ea from the NEB")
             log(f"Sella: {res}; keeping the NEB's Ea")

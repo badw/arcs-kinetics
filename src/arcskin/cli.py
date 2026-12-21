@@ -2540,7 +2540,9 @@ def cmd_refine(args):
             try:
                 res = refine_record(stored_record(db, st["source"], st["pathway"],
                                                   args.screen_model),
-                                    calc, cheap, args.refine_ts, args.fmax,
+                                    calc, cheap, args.refine_ts, args.n_images,
+                                    args.fmax, args.neb_steps, args.ts_fmax,
+                                    args.ts_steps,
                                     log=lambda m: log(f"  {m}"),
                                     logfile="-" if args.verbose else None)
             except Exception as e:  # keep going with the other steps
@@ -2809,9 +2811,18 @@ def main(argv=None):
     rf.add_argument("--no-refine-ts", dest="refine_ts", action="store_false",
                     help="keep the NEB's highest image as the transition state "
                     "(no Sella search)")
+    rf.add_argument("--n-images", type=int,
+                    help="interior NEB images (default: as many as the screening "
+                    "band; otherwise it is resampled evenly)")
     rf.add_argument("--fmax", type=float, default=0.1,
                     help="NEB force tolerance (eV/Å; default 0.1, loose: Sella "
                     "then finds the saddle point)")
+    rf.add_argument("--neb-steps", type=int, default=300,
+                    help="most NEB optimizer steps (default 300)")
+    rf.add_argument("--ts-fmax", type=float, default=0.01,
+                    help="Sella force tolerance (eV/Å; default 0.01)")
+    rf.add_argument("--ts-steps", type=int, default=200,
+                    help="most Sella steps (default 200)")
     rf.add_argument("-v", "--verbose", action="store_true",
                     help="also print every optimizer step")
     rf.set_defaults(func=cmd_refine)
