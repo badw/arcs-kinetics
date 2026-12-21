@@ -112,7 +112,9 @@ def get_calculator(model=None, threads=None):
     if threads and is_dft(model):  # PySCF's OpenMP threads too
         from pyscf import lib
 
-        lib.num_threads(threads)
+        with warnings.catch_warnings():  # pip's macOS PySCF has no OpenMP: 1 core
+            warnings.simplefilter("ignore")
+            lib.num_threads(threads)
     if model not in _calcs:
         if model.startswith("pyscf:"):
             _calcs[model] = _pyscf(model)

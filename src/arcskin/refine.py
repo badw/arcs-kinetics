@@ -59,12 +59,15 @@ def energy(atoms, calc, mults):
 
 
 def refine_record(rec, calc, cheap, sella=True, n_images=None, fmax=0.1, steps=300,
-                  ts_fmax=0.01, ts_steps=200, threshold=50.0, log=print, logfile=None):
+                  ts_fmax=0.01, ts_steps=200, sp=None, threshold=50.0, log=print,
+                  logfile=None):
     """Ea and dE (eV, from the reactant complex, as in the NEB) of one stored
     NEB record with `calc`, next to those of the screening model `cheap` at the
     stored geometries (which also gives the products' spin states). `log`
     reports each stage; `logfile` gets the optimizers' steps ('-': screen).
-    n_images: interior NEB images (default: as many as the stored band)."""
+    n_images: interior NEB images (default: as many as the stored band).
+    sp: calculator for single points at the optimised ends and transition state
+    (e.g. a larger basis); Ea and dE are then those, Ea_opt / dE_opt `calc`'s."""
     images = [to_atoms(d) for d in rec["images"]]
     R, ts, P = stationary_points(rec)
     env = rec.get("spin_envelope") or [rec.get("mult") or R.info.get("mult", 1)]
@@ -123,5 +126,13 @@ def refine_record(rec, calc, cheap, sella=True, n_images=None, fmax=0.1, steps=3
             ts, out["imag"] = new, abs(float(res["imag"][0]))
             out["Ea"] = float(ts.get_potential_energy() - images[0].info["energy"])
             log(f"Sella: Ea {out['Ea']:.3f} eV ({out['imag']:.0f}i cm-1)")
+    out["Ea_opt"], out["dE_opt"] = out["Ea"], out["dE"]
+    if sp is not None:
+        log("single points: reactant end, transition state, product end")
+        if ts is not None and "mult" not in ts.info:
+            ts.info["mult"] = ts_mult
+        out["Ea"], out["dE"] = barrier(*[None if a is None else energy(a, sp, mult(a))
+                                         for a in (images[0], ts, images[-1])])
+        log(f"single points: Ea {out['Ea']:.3f} eV, dE {out['dE']:.3f} eV")
     out["ts"] = None if ts is None else ts.todict()
     return out

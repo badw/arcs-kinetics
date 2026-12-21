@@ -2514,9 +2514,11 @@ def cmd_refine(args):
                       & (Query().pathway == str(st["pathway"]))
                       & (Query().model == args.model)
                       & (Query().method == method))
-    method = "neb+sella" if args.refine_ts else "neb"
+    sp = None if args.sp_model.lower() == "none" else args.sp_model
+    method = ("neb+sella" if args.refine_ts else "neb") + (f"//{sp}" if sp else "")
     if not args.list:
         calc, cheap = get_calculator(args.model), get_calculator(args.screen_model)
+        sp_calc = sp and get_calculator(sp)
         if args.verbose > 1:  # PySCF's SCF cycles (the DFT part of a SumCalculator)
             for c in getattr(getattr(calc, "mixer", None), "calcs", [calc]):
                 if "verbose" in getattr(c, "parameters", {}):
@@ -2531,7 +2533,7 @@ def cmd_refine(args):
                                                   args.screen_model),
                                     calc, cheap, args.refine_ts, args.n_images,
                                     args.fmax, args.neb_steps, args.ts_fmax,
-                                    args.ts_steps,
+                                    args.ts_steps, sp_calc,
                                     log=lambda m: log(f"  {m}"),
                                     logfile="-" if args.verbose else None)
             except Exception as e:  # keep going with the other steps
@@ -2550,14 +2552,17 @@ def cmd_refine(args):
             pairs.append((r["Ea_screen"], r["Ea"]))
         rows.append((i, fmt_rxn(st["reactants"], st["products"]),
                      fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea_neb")),
-                     fnum(r.get("Ea")),
-                     fnum(r["Ea"] - r["Ea_screen"]) if r else "-",
-                     fnum(r.get("dE_screen")), fnum(r.get("dE")),
-                     "; ".join(r.get("notes") or []) if r else "not refined"))
-    section(f"{args.screen_model} vs {args.model} "
+                     fnum(r.get("Ea_opt", r.get("Ea"))))
+                    + ((fnum(r.get("Ea")),) if sp else ())
+                    + (fnum(r["Ea"] - r["Ea_screen"]) if r else "-",
+                       fnum(r.get("dE_screen")), fnum(r.get("dE")),
+                       "; ".join(r.get("notes") or []) if r else "not refined"))
+    final = sp or args.model
+    section(f"{args.screen_model} vs {args.model}{f' // {sp}' if sp else ''} "
             f"({'NEB + Sella' if args.refine_ts else 'NEB'}), eV from the reactant complex")
-    table(rows, ["#", "step", f"Ea {args.screen_model}", "Ea NEB", f"Ea {args.model}", "dEa",
-                 f"dE {args.screen_model}", f"dE {args.model}", "notes"])
+    table(rows, ["#", "step", f"Ea {args.screen_model}", "Ea NEB", f"Ea {args.model}"]
+          + ([f"Ea {sp}"] if sp else [])
+          + ["dEa", f"dE {args.screen_model}", f"dE {final}", "notes"])
     if pairs:
         import pandas as pd
 
@@ -2777,9 +2782,13 @@ def main(argv=None):
 
     rf = sub.add_parser("refine", help="recompute the barriers of the usable steps "
                         "at a higher level (e.g. Skala DFT) and compare")
-    rf.add_argument("--model", default="pyscf:pbe0-d3bj/def2-tzvp",
-                    help="higher level (default pyscf:pbe0-d3bj/def2-tzvp; e.g. "
-                    "pyscf:pbe0-d3bj/def2-svp is faster, skala-1.1 slower)")
+    rf.add_argument("--model", default="pyscf:pbe0-d3bj/def2-svp",
+                    help="higher level for the NEB and Sella (default "
+                    "pyscf:pbe0-d3bj/def2-svp; e.g. skala-1.1 is slower)")
+    rf.add_argument("--sp-model", default="pyscf:pbe0-d3bj/def2-tzvp",
+                    help="single points at the optimised ends and transition state, "
+                    "which give the final Ea and dE (default "
+                    "pyscf:pbe0-d3bj/def2-tzvp; 'none': use --model's)")
     rf.add_argument("--screen-model", default=DEFAULT_MODEL,
                     help=f"model the steps were found with (default {DEFAULT_MODEL})")
     rf.add_argument("--max-ea", type=float, default=2.0,

@@ -154,12 +154,12 @@ To screen with AIMNet2 and refine with DFT, keep the AIMNet2 results and recompu
 
 ```
 arcskin refine --list                                         # the steps, and any results so far
-arcskin refine -v                                             # all of them, PBE0-D3BJ/def2-TZVP (default); print every optimizer step (-vv: also every SCF cycle)
-arcskin refine --model pyscf:pbe0-d3bj/def2-svp --ids 0 2     # these steps, with the faster basis
+arcskin refine -v                                             # all of them (PBE0-D3BJ/def2-SVP, then def2-TZVP single points); print every optimizer step (-vv: also every SCF cycle)
+arcskin refine --sp-model none --ids 0 2                      # these steps, without the def2-TZVP single points
 arcskin refine --model skala-1.1 --ids 0                      # or Skala
 ```
 
-Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). The NEB's images (`--n-images`, default 7; the AIMNet2 band is resampled to this many) are computed in parallel, one process each with an even share of the CPU cores. `--n-images`, `--fmax`, `--neb-steps`, `--ts-fmax` and `--ts-steps` control the two searches. That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
+Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). The NEB's images (`--n-images`, default 7; the AIMNet2 band is resampled to this many) are computed in parallel, one process each with an even share of the CPU cores. `--n-images`, `--fmax`, `--neb-steps`, `--ts-fmax` and `--ts-steps` control the two searches. Finally `--sp-model` (default `pyscf:pbe0-d3bj/def2-tzvp`) computes single points at the two ends and the transition state, which give the reported Ea and dE: nearly the larger basis's accuracy for three more calculations per step. That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
 
 ### Energies reported
 
@@ -198,4 +198,14 @@ In a conda environment, install Skala without letting pip replace PyTorch, then 
 pip install skala --no-deps
 pip install e3nn huggingface_hub opt_einsum_fx "pyscf>=2.11,<2.15" "dftd3>=1.2.1,<1.3"
 python -c "from aimnet.calculators import AIMNet2ASE; print('ok')"
+```
+
+**PySCF runs on one core on a Mac (`OpenMP is not available`)**
+
+PySCF from pip is built without OpenMP on macOS, so each DFT calculation (Skala or `pyscf:`) uses a single core. Replace it with conda-forge's build, which has OpenMP:
+
+```
+pip uninstall -y pyscf
+conda install -c conda-forge "pyscf>=2.11,<2.15"
+python -c "from pyscf import lib; print(lib.num_threads())"   # > 1
 ```
