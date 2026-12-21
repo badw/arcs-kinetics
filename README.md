@@ -138,7 +138,10 @@ Choose the calculator for relaxations and NEBs with `--model` (see `arcskin/calc
 | `aimnet2nse` (default), `aimnet2` | AIMNet2 | included |
 | `gfn2-xtb`, `gfn1-xtb` | spin-polarised xTB | `pip install ".[xtb]"` |
 | `skala-1.1`, `skala-1.1/def2-svp` | [Skala](https://github.com/microsoft/skala) DFT, optional `/basis` (default def2-tzvp) | `pip install ".[skala]"` |
+| `pyscf:b3lyp-d3bj/def2-svp`, `pyscf:r2scan/def2-svp`, ... | any standard functional in [PySCF](https://pyscf.org), optional `-d3bj` / `-d3zero` dispersion ([simple-dftd3](https://github.com/dftd3/simple-dftd3)) and `/basis` | as Skala |
 | `module:function` | any other ASE calculator, as returned by that function or class, e.g. `mace.calculators:mace_off` | |
+
+Skala runs on the CPU only on a Mac (its GPU route needs CUDA). Standard functionals are much faster: an energy and forces for SO3 + H2O (def2-svp) take ~2–3 s with B3LYP-D3BJ, PBE0-D3BJ or ωB97X-D3BJ and ~4–6 s with r2SCAN; avoid VV10 functionals such as ωB97X-V (~2 min).
 
 DFT is slow, so start with a pair that has already been run and redo its NEBs only:
 

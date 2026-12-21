@@ -4,6 +4,8 @@ Every energy/force calculator used by arcskin, chosen by model name:
     aimnet2nse (default), aimnet2, ...   AIMNet2 neural network potentials
     gfn2-xtb, gfn1-xtb                   xTB (tblite)
     skala-1.1, skala-1.1/def2-svp        Skala DFT functional (PySCF), optional /basis
+    pyscf:b3lyp-d3bj/def2-svp, ...       standard DFT functional (PySCF), optional
+                                         -d3bj / -d3zero dispersion and /basis
     module:function                      any other ASE calculator: what that function
                                          (or class) returns when called, e.g.
                                          mace.calculators:mace_off
@@ -24,11 +26,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import warnings
 from pkgutil import resolve_name
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
+from ase.calculators.mixing import SumCalculator
 
 # AIMNet2 loads its TorchScript models with torch.jit.load (deprecated in newer torch)
 warnings.filterwarnings("ignore", message=r"`torch.jit.load` is deprecated",
@@ -57,7 +61,8 @@ def _xtb(model):
                   spin_polarization=1.0, max_iterations=1000, verbosity=0)
 
 
-def _skala(model):
+def _skala(model, **kw):
+    """Skala's ASE calculator (PySCF, density fitting), for xc[/basis]."""
     import torch
 
     torch.serialization.add_safe_globals([slice])  # e3nn < 0.5.5 with torch >= 2.6
@@ -67,11 +72,27 @@ def _skala(model):
 
     xc, _, basis = model.partition("/")
     return Skala(xc=xc, basis=basis or SKALA_BASIS, with_density_fit=True,
-                 auxbasis="def2-universal-jkfit")
+                 auxbasis="def2-universal-jkfit", **kw)
+
+
+def _pyscf(model):
+    """pyscf:xc[-d3bj|-d3zero][/basis]: a standard functional, which Skala's
+    calculator hands to PySCF, plus D3 dispersion from simple-dftd3 (Skala's own
+    D3 is only for its functionals)."""
+    xc, _, basis = model.removeprefix("pyscf:").partition("/")
+    xc, disp = re.fullmatch(r"(.+?)(?:-(d3bj|d3zero))?", xc).groups()
+    # Skala has its own (slower, torch) versions of these; "x,c" makes PySCF's run
+    native = f"{xc},{xc}" if xc in ("pbe", "tpss", "scan", "rscan", "r2scan") else xc
+    dft = _skala(f"{native}/{basis}", with_dftd3=False)
+    if not disp:
+        return dft
+    from dftd3.ase import DFTD3
+
+    return SumCalculator([dft, DFTD3(method=xc, damping=disp)])
 
 
 def is_dft(model):
-    return model.startswith("skala")
+    return model.startswith(("skala", "pyscf:"))
 
 
 def cheap_model(model):
@@ -92,7 +113,9 @@ def get_calculator(model=None, threads=None):
 
         lib.num_threads(threads)
     if model not in _calcs:
-        if ":" in model:
+        if model.startswith("pyscf:"):
+            _calcs[model] = _pyscf(model)
+        elif ":" in model:
             _calcs[model] = resolve_name(model)()
         else:
             build = (_skala if is_dft(model) else
@@ -137,6 +160,8 @@ def own_copy(calc):
     density. Other calculators are returned as they are, to be shared."""
     if isinstance(calc, SpinEnvelope):
         return SpinEnvelope(calc.base, calc.mults)
+    if isinstance(calc, SumCalculator):
+        return SumCalculator([own_copy(c) for c in calc.mixer.calcs])
     if "multiplicity" in getattr(calc, "parameters", {}):
         return type(calc)(**calc.parameters)
     return calc
