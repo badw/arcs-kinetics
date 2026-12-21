@@ -2796,9 +2796,9 @@ def main(argv=None):
     rf.add_argument("--no-refine-ts", dest="refine_ts", action="store_false",
                     help="keep the NEB's highest image as the transition state "
                     "(no Sella search)")
-    rf.add_argument("--n-images", type=int,
-                    help="interior NEB images (default: as many as the screening "
-                    "band; otherwise it is resampled evenly)")
+    rf.add_argument("--n-images", type=int, default=7,
+                    help="interior NEB images, run in parallel (default 7; the "
+                    "screening band is resampled to this many)")
     rf.add_argument("--fmax", type=float, default=0.1,
                     help="NEB force tolerance (eV/Å; default 0.1, loose: Sella "
                     "then finds the saddle point)")

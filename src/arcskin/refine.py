@@ -7,7 +7,8 @@ point with Sella (optional), and compare Ea and dE with the screening model's.
 
 import numpy as np
 
-from arcskin.calculators import SpinEnvelope, own_copy, set_state
+from arcskin.calculators import (ParallelBand, SpinEnvelope, model_name, own_copy,
+                                 set_state)
 from arcskin.neb import run_neb
 from arcskin.relaxation import geometry_bonds, relax, relax_fragments
 from arcskin.spin import fragment_mults, fragments
@@ -89,13 +90,18 @@ def refine_record(rec, calc, cheap, sella=True, n_images=None, fmax=0.1, steps=3
     n = n_images or len(images) - 2
     guess = images[1:-1] if n == len(images) - 2 else resample(images, n)
     guess = [set_state(im, charge, R.info.get("mult")) for im in guess]
-    log(f"NEB ({n} images, climbing image, fmax {fmax}, up to {steps} steps), "
-        f"starting from the screening band")
+    workers = ParallelBand(model_name(calc), env, n)  # every image at once
+    log(f"NEB ({n} images in parallel, climbing image, fmax {fmax}, up to {steps} "
+        f"steps), starting from the screening band")
     stats = {}
-    images, E, Ea, dE = run_neb(R, P, band, fmax=fmax, steps=steps, logfile=logfile,
-                                stats=stats, guess=guess)
-    top = int(np.argmax(E))
-    ts = images[top] if 0 < top < len(E) - 1 else None
+    try:
+        images, E, Ea, dE = run_neb(R, P, workers, fmax=fmax, steps=steps,
+                                    logfile=logfile, stats=stats, guess=guess)
+        top = int(np.argmax(E))
+        ts = images[top] if 0 < top < len(E) - 1 else None
+        ts_mult = ts is not None and workers._cache[workers._key(ts)][2]
+    finally:
+        workers.close()
     out["Ea_neb"], out["dE"] = barrier(0.0, None if ts is None else float(Ea), float(dE))
     out["Ea"] = out["Ea_neb"]
     if not stats.get("converged"):
@@ -107,7 +113,7 @@ def refine_record(rec, calc, cheap, sella=True, n_images=None, fmax=0.1, steps=3
     if ts is not None and sella:
         log("Sella: optimising the highest image to the saddle point, then its "
             "Hessian and a relaxation either way to check what it connects")
-        new, res = refine_ts(ts, getattr(ts.calc, "mult", None) or env[0], calc,
+        new, res = refine_ts(ts, ts_mult, calc,
                              [geometry_bonds(images[0]), geometry_bonds(images[-1])],
                              threshold, ts_fmax, ts_steps, logfile=logfile)
         if new is None:

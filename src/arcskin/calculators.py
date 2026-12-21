@@ -25,6 +25,7 @@ Set ARCSKIN_MODEL to change the default model.
 from __future__ import annotations
 
 import logging
+import multiprocessing as mp
 import os
 import re
 import warnings
@@ -286,3 +287,63 @@ class BandCalculator(Calculator):
             self.prefetch([self.atoms])
         e, f, self.mult = self._cache[k]
         self.results = {"energy": e, "free_energy": e, "forces": f.copy()}
+
+
+class ParallelBand(BandCalculator):
+    """Band calculator for slow (DFT) models: prefetch evaluates the structures
+    at once, one worker process each, with `threads` threads each (default: an
+    even share of the CPUs). Each worker keeps its own calculator, so with the
+    images in a fixed order each image's SCF restarts from its own last density.
+    Same cache and spin handling as BandCalculator; close() stops the workers."""
+
+    def __init__(self, model, mults=None, n=1, threads=None):
+        super().__init__(None, mults)
+        threads = threads or max(1, (os.cpu_count() or 1) // n)
+        ctx = mp.get_context("spawn")
+        self._pipes = []
+        for _ in range(n):
+            mine, theirs = ctx.Pipe()
+            ctx.Process(target=_band_worker, args=(theirs, model, threads),
+                        daemon=True).start()
+            self._pipes.append(mine)
+
+    def prefetch(self, images):
+        todo = list({self._key(a): a for a in images
+                     if self._key(a) not in self._cache}.values())
+        if len(self._cache) + len(todo) > self.max_cache:
+            self._cache.clear()
+        n = len(self._pipes)
+        for i in range(0, len(todo), n):
+            chunk = list(zip(self._pipes, todo[i:i + n]))
+            for pipe, a in chunk:
+                pipe.send((a.numbers, a.positions, int(a.info.get("charge", 0)),
+                           self._mults(a)))
+            for pipe, a in chunk:
+                res = pipe.recv()
+                if isinstance(res, Exception):
+                    raise res
+                self._cache[self._key(a)] = res
+
+    def close(self):
+        for pipe in self._pipes:
+            pipe.send(None)
+
+
+def _band_worker(pipe, model, threads):
+    """ParallelBand worker: (numbers, positions, charge, mults) -> (energy,
+    forces, mult) of the lowest of the spin states; None stops it."""
+    from ase import Atoms
+
+    calc, calcs = get_calculator(model, threads), {}
+    while (job := pipe.recv()) is not None:
+        numbers, positions, charge, mults = job
+        try:
+            runs = []
+            for m in mults:  # one calculator per state, each keeping its SCF
+                a = set_state(Atoms(numbers, positions), charge, m)
+                a.calc = calcs.setdefault(m, own_copy(calc))
+                runs.append((float(a.get_potential_energy()), m, a))
+            e, m, a = min(runs, key=lambda r: r[0])
+            pipe.send((e, a.get_forces().copy(), m))
+        except Exception as err:  # raised again in the main process
+            pipe.send(err)
