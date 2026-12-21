@@ -160,7 +160,7 @@ arcskin refine --model pyscf:pbe0-d3bj/def2-svp --ids 0 2     # these steps, wit
 arcskin refine --model skala-1.1 --ids 0                      # or Skala
 ```
 
-Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. Each step's ends are relaxed and its transition state re-optimised (Sella) with `--model`, and checked with that method's Hessian and a relaxation either way: a few hundred DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
+Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
 
 ### Energies reported
 

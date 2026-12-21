@@ -2528,7 +2528,8 @@ def cmd_refine(args):
     key = lambda st: ((Query().source == st["source"])  # noqa: E731
                       & (Query().pathway == str(st["pathway"]))
                       & (Query().model == args.model)
-                      & (Query().reoptimise == True))  # noqa: E712 (not old single points)
+                      & (Query().method == method))
+    method = "neb+sella" if args.refine_ts else "neb"
     if not args.list:
         calc, cheap = get_calculator(args.model), get_calculator(args.screen_model)
         for i, st in enumerate(sel):
@@ -2539,14 +2540,14 @@ def cmd_refine(args):
             try:
                 res = refine_record(stored_record(db, st["source"], st["pathway"],
                                                   args.screen_model),
-                                    calc, cheap,
+                                    calc, cheap, args.refine_ts, args.fmax,
                                     log=lambda m: log(f"  {m}"),
                                     logfile="-" if args.verbose else None)
             except Exception as e:  # keep going with the other steps
                 log(f"FAILED: {type(e).__name__}: {e}")
                 continue
             done.upsert(jsanitize({"source": st["source"], "pathway": str(st["pathway"]),
-                                   "model": args.model, "reoptimise": True,
+                                   "model": args.model, "method": method,
                                    "screen_model": args.screen_model,
                                    "reactants": st["reactants"],
                                    "products": st["products"], **res}, strict=False),
@@ -2557,12 +2558,14 @@ def cmd_refine(args):
         if r:
             pairs.append((r["Ea_screen"], r["Ea"]))
         rows.append((i, fmt_rxn(st["reactants"], st["products"]),
-                     fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea")),
+                     fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea_neb")),
+                     fnum(r.get("Ea")),
                      fnum(r["Ea"] - r["Ea_screen"]) if r else "-",
                      fnum(r.get("dE_screen")), fnum(r.get("dE")),
                      "; ".join(r.get("notes") or []) if r else "not refined"))
-    section(f"{args.screen_model} vs {args.model} (re-optimised), eV from the reactant complex")
-    table(rows, ["#", "step", f"Ea {args.screen_model}", f"Ea {args.model}", "dEa",
+    section(f"{args.screen_model} vs {args.model} "
+            f"({'NEB + Sella' if args.refine_ts else 'NEB'}), eV from the reactant complex")
+    table(rows, ["#", "step", f"Ea {args.screen_model}", "Ea NEB", f"Ea {args.model}", "dEa",
                  f"dE {args.screen_model}", f"dE {args.model}", "notes"])
     if pairs:
         import pandas as pd
@@ -2803,6 +2806,12 @@ def main(argv=None):
     rf.add_argument("--list", action="store_true",
                     help="show the steps and any stored results; run nothing")
     rf.add_argument("--redo", action="store_true", help="recompute stored results")
+    rf.add_argument("--no-refine-ts", dest="refine_ts", action="store_false",
+                    help="keep the NEB's highest image as the transition state "
+                    "(no Sella search)")
+    rf.add_argument("--fmax", type=float, default=0.1,
+                    help="NEB force tolerance (eV/Å; default 0.1, loose: Sella "
+                    "then finds the saddle point)")
     rf.add_argument("-v", "--verbose", action="store_true",
                     help="also print every optimizer step")
     rf.set_defaults(func=cmd_refine)

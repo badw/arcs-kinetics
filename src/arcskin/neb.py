@@ -863,13 +863,17 @@ def run_neb(
     trajectory=None,
     logfile="-",
     stats=None,
+    guess=None,
 ):
     """Interpolate (IDPP), relax the band, then switch on climbing image.
-    `calc`: the calculator for all images (see own_copy). Returns (images, energies,
-    barrier_fwd, dE)."""
+    `calc`: the calculator for all images (see own_copy). `guess`: interior
+    images to start from instead of the interpolation (e.g. another model's
+    band). Returns (images, energies, barrier_fwd, dE)."""
     prod = prod.copy()
     minimize_rotation_and_translation(reac, prod)
-    images = [reac.copy()] + [reac.copy() for _ in range(n_images)] + [prod]
+    inner = ([g.copy() for g in guess] if guess
+             else [reac.copy() for _ in range(n_images)])
+    images = [reac.copy()] + inner + [prod]
     for im in images:
         im.calc = own_copy(calc)
     for im in (images[0], images[-1]):  # fixed: compute once, not at every step
@@ -878,7 +882,8 @@ def run_neb(
     neb = BatchedNEB(
         images, climb=False, allow_shared_calculator=True, method="improvedtangent"
     )
-    neb.interpolate(method=method)
+    if not guess:
+        neb.interpolate(method=method)
     opt = FIRE(neb, trajectory=trajectory, logfile=logfile)
     opt.run(fmax=max(fmax, 0.5) if climb else fmax, steps=steps)
     converged = True

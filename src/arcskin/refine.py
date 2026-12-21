@@ -1,14 +1,14 @@
 """
 Refine NEB barriers screened with a cheap model (AIMNet2) at a higher level
-(e.g. Skala DFT): starting from the stored reactant end, transition state (the
-Sella-refined one if there is one, else the NEB's highest image) and product
-end, relax both ends and re-optimise the transition state with the higher
-level, then compare its Ea and dE with the screening model's.
+(e.g. PBE0-D3BJ): relax both ends of the stored band, rerun the NEB from the
+screening band (climbing image), optimise its highest image to the saddle
+point with Sella (optional), and compare Ea and dE with the screening model's.
 """
 
 import numpy as np
 
 from arcskin.calculators import SpinEnvelope, own_copy, set_state
+from arcskin.neb import run_neb
 from arcskin.relaxation import geometry_bonds, relax, relax_fragments
 from arcskin.spin import fragment_mults, fragments
 from arcskin.trajectories import to_atoms
@@ -44,49 +44,62 @@ def energy(atoms, calc, mults):
     return a.get_potential_energy()
 
 
-def refine_record(rec, calc, cheap, threshold=50.0, log=print,
-                  logfile=None):
+def refine_record(rec, calc, cheap, sella=True, fmax=0.1, steps=300,
+                  threshold=50.0, log=print, logfile=None):
     """Ea and dE (eV, from the reactant complex, as in the NEB) of one stored
-    NEB record, re-optimised with `calc`, next to those of the screening model
-    `cheap` at the stored geometries (which also gives the products' spin
-    states). `log` reports each stage; `logfile` gets the optimizers'
-    steps ('-' for the screen)."""
+    NEB record with `calc`, next to those of the screening model `cheap` at the
+    stored geometries (which also gives the products' spin states). `log`
+    reports each stage; `logfile` gets the optimizers' steps ('-': screen)."""
+    images = [to_atoms(d) for d in rec["images"]]
     R, ts, P = stationary_points(rec)
     env = rec.get("spin_envelope") or [rec.get("mult") or R.info.get("mult", 1)]
     mult = lambda a: [a.info.get("mult") or env[0]] if len(env) == 1 else env  # noqa: E731
+    band = SpinEnvelope(calc, env) if len(env) > 1 else calc
+    charge = int(R.info.get("charge", 0))
     out = {"notes": []}
     log("single points with the screening model")
     out["Ea_screen"], out["dE_screen"] = barrier(
         *[None if a is None else energy(a, cheap, mult(a)) for a in (R, ts, P)])
+
     ends = [geometry_bonds(R), geometry_bonds(P)]
     log("relaxing the reactant end")
-    relax(R, SpinEnvelope(calc, env) if len(env) > 1 else own_copy(calc),
-          logfile=logfile)
+    relax(R, own_copy(band), logfile=logfile)
     frags = fragments(len(P), ends[1])
-    charge = int(P.info.get("charge", 0))
     log(f"relaxing the product end ({len(frags)} molecule(s), one at a time)")
     relax_fragments(P, frags, fragment_mults(P, frags, cheap), calc)
     set_state(P, charge, R.info.get("mult"))
     for side, a, b in (("reactant", R, ends[0]), ("product", P, ends[1])):
         if geometry_bonds(a) != b:
             out["notes"].append(f"{side} end changed its bonds on relaxation")
-    if ts is not None:
-        log("re-optimising the transition state (Sella), then its Hessian "
-            "and a relaxation either way to check what it connects")
-        new, res = refine_ts(ts, ts.info.get("mult") or env[0], calc,
-                             [geometry_bonds(R), geometry_bonds(P)], threshold,
-                             logfile=logfile)
+
+    log(f"NEB ({len(images) - 2} images, climbing image, fmax {fmax}), "
+        f"starting from the screening band")
+    stats = {}
+    guess = [set_state(im, charge, R.info.get("mult")) for im in images[1:-1]]
+    images, E, Ea, dE = run_neb(R, P, band, fmax=fmax, steps=steps, logfile=logfile,
+                                stats=stats, guess=guess)
+    top = int(np.argmax(E))
+    ts = images[top] if 0 < top < len(E) - 1 else None
+    out["Ea_neb"], out["dE"] = barrier(0.0, None if ts is None else float(Ea), float(dE))
+    out["Ea"] = out["Ea_neb"]
+    if not stats.get("converged"):
+        out["notes"].append(f"NEB not converged in {steps} steps")
+    log(f"NEB: Ea {out['Ea_neb']:.3f} eV, dE {out['dE']:.3f} eV"
+        + ("" if stats.get("converged") else " (not converged)")
+        + ("" if ts is not None else "; no maximum between the ends"))
+
+    if ts is not None and sella:
+        log("Sella: optimising the highest image to the saddle point, then its "
+            "Hessian and a relaxation either way to check what it connects")
+        new, res = refine_ts(ts, getattr(ts.calc, "mult", None) or env[0], calc,
+                             [geometry_bonds(images[0]), geometry_bonds(images[-1])],
+                             threshold, logfile=logfile)
         if new is None:
-            out["notes"].append(f"transition state not re-optimised ({res}); "
-                                f"single point at the screening one")
-            log("single point: transition state")
-            e_ts = energy(ts, calc, mult(ts))
+            out["notes"].append(f"transition state not refined ({res}); Ea from the NEB")
+            log(f"Sella: {res}; keeping the NEB's Ea")
         else:
             ts, out["imag"] = new, abs(float(res["imag"][0]))
-            e_ts = ts.get_potential_energy()  # from the optimisation
-    log("single point: product end (the relaxed molecules together)")
-    out["Ea"], out["dE"] = barrier(R.get_potential_energy(),
-                                   None if ts is None else e_ts,
-                                   energy(P, calc, mult(P)))
+            out["Ea"] = float(ts.get_potential_energy() - images[0].info["energy"])
+            log(f"Sella: Ea {out['Ea']:.3f} eV ({out['imag']:.0f}i cm-1)")
     out["ts"] = None if ts is None else ts.todict()
     return out
