@@ -155,7 +155,7 @@ To screen with AIMNet2 and refine with DFT, keep the AIMNet2 results and recompu
 
 ```
 arcskin refine --list                                         # the steps, and any results so far
-arcskin refine -v                                             # all of them, PBE0-D3BJ/def2-TZVP (default); print every optimizer step
+arcskin refine -v                                             # all of them, PBE0-D3BJ/def2-TZVP (default); print every optimizer step (-vv: also every SCF cycle)
 arcskin refine --model pyscf:pbe0-d3bj/def2-svp --ids 0 2     # these steps, with the faster basis
 arcskin refine --model skala-1.1 --ids 0                      # or Skala
 ```

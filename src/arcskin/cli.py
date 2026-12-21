@@ -2532,6 +2532,10 @@ def cmd_refine(args):
     method = "neb+sella" if args.refine_ts else "neb"
     if not args.list:
         calc, cheap = get_calculator(args.model), get_calculator(args.screen_model)
+        if args.verbose > 1:  # PySCF's SCF cycles (the DFT part of a SumCalculator)
+            for c in getattr(getattr(calc, "mixer", None), "calcs", [calc]):
+                if "verbose" in getattr(c, "parameters", {}):
+                    c.set(verbose=4)
         for i, st in enumerate(sel):
             if done.get(key(st)) and not args.redo:
                 continue
@@ -2823,8 +2827,9 @@ def main(argv=None):
                     help="Sella force tolerance (eV/Å; default 0.01)")
     rf.add_argument("--ts-steps", type=int, default=200,
                     help="most Sella steps (default 200)")
-    rf.add_argument("-v", "--verbose", action="store_true",
-                    help="also print every optimizer step")
+    rf.add_argument("-v", "--verbose", action="count", default=0,
+                    help="print every optimizer step; -vv also every SCF cycle "
+                    "(PySCF/Skala models)")
     rf.set_defaults(func=cmd_refine)
 
     fq = sub.add_parser("freq", help="relax species and check they are true minima "
