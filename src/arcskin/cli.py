@@ -2787,9 +2787,9 @@ def main(argv=None):
 
     rf = sub.add_parser("refine", help="recompute the barriers of the usable steps "
                         "at a higher level (e.g. Skala DFT) and compare")
-    rf.add_argument("--model", default="skala-1.1",
-                    help="higher level (default skala-1.1, basis def2-tzvp; "
-                    "e.g. skala-1.1/def2-svp is faster)")
+    rf.add_argument("--model", default="pyscf:pbe0-d3bj/def2-tzvp",
+                    help="higher level (default pyscf:pbe0-d3bj/def2-tzvp; e.g. "
+                    "pyscf:pbe0-d3bj/def2-svp is faster, skala-1.1 slower)")
     rf.add_argument("--screen-model", default=DEFAULT_MODEL,
                     help=f"model the steps were found with (default {DEFAULT_MODEL})")
     rf.add_argument("--max-ea", type=float, default=2.0,
