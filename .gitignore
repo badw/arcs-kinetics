@@ -4,8 +4,9 @@
 **/.ipynb_checkpoints
 **/lib
 **/.ruff_cache
-**/.vscode 
+**/.vscode
 **/data
 **/example_run
 CLAUDE.md
 build
+**/.claude

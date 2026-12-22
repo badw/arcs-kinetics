@@ -1880,6 +1880,13 @@ def cmd_network(args):
                     print("  none with the steps found so far (weak complexes are "
                           "needed); --best or more --max-runs may find one")
             networks.upsert(jsanitize(record, strict=False), N.overall == overall)
+        if args.plot:
+            section("figures")
+            try:
+                write_plots(db, args.reaction, directory, args.model, args.max_ea,
+                            args.steps)
+            except Exception as e:  # never lose a run over a figure
+                log(f"could not plot: {e}")
         print(f"\nlog written to {logfile}")
 
 
@@ -2483,6 +2490,21 @@ def stored_record(db, source, pathway, model):
                  if str(r.get("pathway")) == str(pathway)), None)
 
 
+def stored_mechanism(db, reaction):
+    """The steps of the mechanism `arcskin network` found for `reaction`."""
+    sig = lambda r, p: (sorted(map(skeleton, r)), sorted(map(skeleton, p)))  # noqa: E731
+    want = sig(*parse_reaction(reaction))
+    for rec in db.table("networks").all():
+        r, p = rec["overall"].split(" -> ")
+        if sig(r.split(" + "), p.split(" + ")) == want:
+            if rec.get("status") != "found":
+                raise LookupError(f"`arcskin network` found no mechanism for "
+                                  f"{rec['overall']}")
+            return rec["mechanism"]
+    have = "; ".join(rec["overall"] for rec in db.table("networks").all()) or "none"
+    raise LookupError(f"no network search stored for {reaction}; have: {have}")
+
+
 def cmd_refine(args):
     """Recompute the barriers of the usable steps found with --screen-model at
     the level of --model, and compare the two. Results go in the 'refined'
@@ -2501,6 +2523,17 @@ def cmd_refine(args):
     steps = [st for st in steps if st["direction"] == "forward"]
     sel = [st for st in steps if band(st) in usable]
     skipped = [st for st in steps if band(st) not in usable]
+    used = {}  # band -> direction, for --network: that mechanism's steps, in order
+    if args.network:
+        try:
+            mech = stored_mechanism(db, args.network)
+        except LookupError as e:
+            sys.exit(f"error: {e}")
+        used = {band(st): st.get("direction", "forward") for st in mech}
+        order = list(used)
+        sel = sorted((st for st in steps if band(st) in used),
+                     key=lambda st: order.index(band(st)))
+        skipped = []
     if skipped and (args.list or not sel):
         section("steps not refined")
         table([(st["source"], fmt_rxn(st["reactants"], st["products"]), fnum(st["Ea"]),
@@ -2550,7 +2583,8 @@ def cmd_refine(args):
         r = done.get(key(st)) or {}
         if r:
             pairs.append((r["Ea_screen"], r["Ea"]))
-        rows.append((i, fmt_rxn(st["reactants"], st["products"]),
+        rows.append((i, fmt_rxn(st["reactants"], st["products"])
+                     + (" (used in reverse)" if used.get(band(st)) == "reverse" else ""),
                      fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea_neb")),
                      fnum(r.get("Ea_opt", r.get("Ea"))))
                     + ((fnum(r.get("Ea")),) if sp else ())
@@ -2571,6 +2605,34 @@ def cmd_refine(args):
               f"max {np.abs(b - a).max():.3f} eV"
               + (f", rank correlation of Ea {pd.Series(a).corr(pd.Series(b), 'spearman'):.2f}"
                  if len(pairs) > 2 else ""))
+
+
+def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,
+                steps="best", unusable=True, fmt="png"):
+    """Energy profile of the mechanism found, map of every step and bar chart of
+    the barriers, as <directory>/<reaction>_{profile,network,barriers}.<fmt>."""
+    from arcskin import plot
+
+    name = reaction_slug(*parse_reaction(reaction))
+    out = lambda kind: os.path.join(directory, f"{name}_{kind}.{fmt}")  # noqa: E731
+    os.makedirs(directory, exist_ok=True)
+    try:
+        mech = stored_mechanism(db, reaction)
+    except LookupError as e:
+        mech = None
+        print(f"no energy profile: {e}")
+    if mech:
+        plot.profile(mech, out("profile"), db, model)
+        print(f"energy profile -> {out('profile')}")
+    plot.network(db, out("network"), model, max_ea, mech, steps, unusable)
+    print(f"network        -> {out('network')}")
+    plot.barriers(db, out("barriers"), model, max_ea, steps, model)
+    print(f"barriers       -> {out('barriers')}")
+
+
+def cmd_plot(args):
+    write_plots(open_db(args), args.reaction, args.dir, args.model, args.max_ea,
+                args.steps, not args.usable_only, args.format)
 
 
 def cmd_show(args):
@@ -2653,6 +2715,9 @@ def main(argv=None):
                    "\"2 [N]=O + O=O -> 2 [O][N]=O\"")
     w.add_argument("--dir", help="where the SMILES1-SMILES2/ pair directories and "
                    "network_<reaction>.log go (default: current directory)")
+    w.add_argument("--no-plot", dest="plot", action="store_false",
+                   help="don't write the figures (energy profile, network map, "
+                   "barriers; see `arcskin plot`) at the end")
     w.add_argument("--max-ea", type=float, default=1.0,
                    help="largest barrier (eV) a step may have (default 1.0)")
     w.add_argument("--max-runs", type=int, default=20,
@@ -2798,6 +2863,9 @@ def main(argv=None):
     rf.add_argument("--ea-tol", type=float, default=0.1)
     rf.add_argument("--containing", metavar="SMILES",
                     help="only steps with this species on either side")
+    rf.add_argument("--network", metavar="REACTION",
+                    help="only the steps of the mechanism `arcskin network` found "
+                    "for this overall reaction (as given to network)")
     rf.add_argument("--ids", type=int, nargs="+", help="only these (numbers from --list)")
     rf.add_argument("--list", action="store_true",
                     help="show the steps and any stored results; run nothing")
@@ -2821,6 +2889,21 @@ def main(argv=None):
                     help="print every optimizer step; -vv also every SCF cycle "
                     "(PySCF/Skala models)")
     rf.set_defaults(func=cmd_refine)
+
+    pl = sub.add_parser("plot", help="plot a network: energy profile of the "
+                        "mechanism found, map of every step, bar chart of barriers")
+    pl.add_argument("reaction", help="overall reaction, as given to network")
+    pl.add_argument("--model", default=DEFAULT_MODEL,
+                    help=f"model of the steps (default {DEFAULT_MODEL})")
+    pl.add_argument("--max-ea", type=float, default=1.0,
+                    help="steps up to this Ea (eV) are usable, as in network")
+    pl.add_argument("--steps", choices=["best", "tol", "all"], default="best",
+                    help="pathways per pair run, as in network")
+    pl.add_argument("--usable-only", action="store_true",
+                    help="leave out of the map the steps the search can't use")
+    pl.add_argument("--format", default="png", help="png (default), pdf, svg")
+    pl.add_argument("--dir", default=".", help="where to write the figures")
+    pl.set_defaults(func=cmd_plot)
 
     fq = sub.add_parser("freq", help="relax species and check they are true minima "
                         "(harmonic frequencies)")

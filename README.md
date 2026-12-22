@@ -154,12 +154,27 @@ To screen with AIMNet2 and refine with DFT, keep the AIMNet2 results and recompu
 
 ```
 arcskin refine --list                                         # the steps, and any results so far
+arcskin refine --network "2 [N]=O + O=O -> 2 [O]N=O"          # only the steps of the mechanism network found
 arcskin refine -v                                             # all of them (PBE0-D3BJ/def2-SVP, then def2-TZVP single points); print every optimizer step (-vv: also every SCF cycle)
 arcskin refine --sp-model none --ids 0 2                      # these steps, without the def2-TZVP single points
 arcskin refine --model skala-1.1 --ids 0                      # or Skala
 ```
 
 Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). The NEB's images (`--n-images`, default 7; the AIMNet2 band is resampled to this many) are computed in parallel, one process each with an even share of the CPU cores. `--n-images`, `--fmax`, `--neb-steps`, `--ts-fmax` and `--ts-steps` control the two searches. Finally `--sp-model` (default `pyscf:pbe0-d3bj/def2-tzvp`) computes single points at the two ends and the transition state, which give the reported Ea and dE: nearly the larger basis's accuracy for three more calculations per step. That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
+
+### Figures
+
+`arcskin network` ends by writing three figures next to its log (`--no-plot` turns this off); `arcskin plot` draws them again from the database at any time:
+
+```
+arcskin plot "2 [N]=O + O=O -> 2 [O]N=O" --max-ea 1.0 --format pdf
+```
+
+| file | shows |
+| --- | --- |
+| `<reaction>_profile.png` | energy profile of the mechanism found: one level per flask state, one peak (Ea) per step; refined barriers from `arcskin refine` as a second line |
+| `<reaction>_network.png` | every species and step connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
+| `<reaction>_barriers.png` | Ea of every usable step, screening model next to refined |
 
 ### Energies reported
 
