@@ -1858,6 +1858,7 @@ def cmd_network(args):
                       "mechanism": [dict(st, times=m) for m, st in main["grouped"]],
                       "rate_limiting": main["rate_limiting"],
                       "apparent_barrier": main["apparent_barrier"],
+                      "energetic_span": main["energetic_span"],
                       "updated": now()}
             if weak_used:
                 # the same search without weak complexes: every step a sane NEB
@@ -2000,7 +2001,7 @@ def write_tree(path, db, overall, start, goal, name, events, opts):
 
 def report_route(title, seq, start, name):
     """Print a mechanism (steps, flask contents, energy profile) and return
-    {"grouped", "rate_limiting", "apparent_barrier"}."""
+    {"grouped", "rate_limiting", "apparent_barrier", "energetic_span"}."""
     grouped = []  # collapse repeated consecutive steps
     for st in seq:
         if grouped and grouped[-1][1] is st:
@@ -2021,28 +2022,44 @@ def report_route(title, seq, start, name):
     # energy profile: where each step starts (sum of earlier dE) and the highest
     # point it reaches, relative to the starting flask
     print("\n  energy profile (relative to the start, sum of dE):")
-    peak = print_profile(grouped, "Ea", "dE")
+    peak, span = print_profile(grouped, "Ea", "dE")
     print(f"  rate-limiting step : {fmt_rxn(rls['reactants'], rls['products'])}"
           f"  (Ea = {rls['Ea']:.3f} eV)")
-    return {"grouped": grouped, "rate_limiting": rls, "apparent_barrier": peak}
+    return {"grouped": grouped, "rate_limiting": rls, "apparent_barrier": peak,
+            "energetic_span": span}
 
 
-def print_profile(grouped, barrier, change):
-    """Print where each step of a mechanism peaks and ends; returns the highest
-    peak. barrier, change: the step keys, e.g. "Ea", "dE"."""
-    now_, peak, peak_step = 0.0, None, None
+def walk_profile(grouped, barrier="Ea", change="dE"):
+    """A mechanism's energy profile relative to the start: (top, end) of each
+    step, the apparent barrier (highest point, step) and the energetic span
+    (largest climb from any earlier level to a later peak, step): the latter is
+    the larger when the route first falls into a deep intermediate."""
+    now_, low, rows, peak, span = 0.0, 0.0, [], (None, 0), (None, 0)
     for i, (m, st) in enumerate(grouped):
         for _ in range(m):
-            top = now_ + st[barrier]
-            if peak is None or top > peak:
-                peak, peak_step = top, i + 1
+            top, low = now_ + st[barrier], min(low, now_)
+            if peak[0] is None or top > peak[0]:
+                peak = (top, i + 1)
+            if span[0] is None or top - low > span[0]:
+                span = (top - low, i + 1)
             try:
                 now_ += float(st[change])
             except (TypeError, ValueError):
                 pass
-        print(f"    step {i + 1:<3d}: highest point {top:+.3f} eV, then {now_:+.3f} eV")
-    print(f"  apparent barrier   : {peak:+.3f} eV (step {peak_step})")
-    return peak
+        rows.append((top, now_))
+    return rows, peak, span
+
+
+def print_profile(grouped, barrier, change):
+    """Print where each step of a mechanism peaks and ends; returns the
+    apparent barrier and the energetic span (eV)."""
+    rows, peak, span = walk_profile(grouped, barrier, change)
+    for i, (top, end) in enumerate(rows):
+        print(f"    step {i + 1:<3d}: highest point {top:+.3f} eV, then {end:+.3f} eV")
+    print(f"  apparent barrier   : {peak[0]:+.3f} eV (step {peak[1]}; highest point above the start)")
+    print(f"  largest climb      : {span[0]:.3f} eV (up to step {span[1]}; from the lowest "
+          "earlier point, i.e. the energetic span)")
+    return peak[0], span[0]
 
 
 def read_smiles_list(args):
@@ -2490,8 +2507,9 @@ def stored_record(db, source, pathway, model):
                  if str(r.get("pathway")) == str(pathway)), None)
 
 
-def stored_mechanism(db, reaction):
-    """The steps of the mechanism `arcskin network` found for `reaction`."""
+def stored_mechanism(db, reaction, record=False):
+    """The steps of the mechanism `arcskin network` found for `reaction` (or,
+    with record, its whole 'networks' record)."""
     sig = lambda r, p: (sorted(map(skeleton, r)), sorted(map(skeleton, p)))  # noqa: E731
     want = sig(*parse_reaction(reaction))
     for rec in db.table("networks").all():
@@ -2500,7 +2518,7 @@ def stored_mechanism(db, reaction):
             if rec.get("status") != "found":
                 raise LookupError(f"`arcskin network` found no mechanism for "
                                   f"{rec['overall']}")
-            return rec["mechanism"]
+            return rec if record else rec["mechanism"]
     have = "; ".join(rec["overall"] for rec in db.table("networks").all()) or "none"
     raise LookupError(f"no network search stored for {reaction}; have: {have}")
 
@@ -2520,15 +2538,17 @@ def cmd_refine(args):
     # one band for both directions: refine it if either one is usable
     band = lambda st: (st["source"], str(st["pathway"]))  # noqa: E731
     usable = {band(st) for st in steps if not st["problem"]}
+    both = {(band(st), st["direction"]): st for st in steps}
     steps = [st for st in steps if st["direction"] == "forward"]
     sel = [st for st in steps if band(st) in usable]
     skipped = [st for st in steps if band(st) not in usable]
     used = {}  # band -> direction, for --network: that mechanism's steps, in order
     if args.network:
         try:
-            mech = stored_mechanism(db, args.network)
+            net = stored_mechanism(db, args.network, record=True)
         except LookupError as e:
             sys.exit(f"error: {e}")
+        mech = net["mechanism"]
         used = {band(st): st.get("direction", "forward") for st in mech}
         order = list(used)
         sel = sorted((st for st in steps if band(st) in used),
@@ -2578,13 +2598,16 @@ def cmd_refine(args):
                                    "reactants": st["reactants"],
                                    "products": st["products"], **res}, strict=False),
                         key(st))
-    rows, pairs = [], []
+    rows, pairs, oriented = [], [], {}
     for i, st in enumerate(sel):
         r = done.get(key(st)) or {}
+        d = used.get(band(st), "forward")
+        st = both.get((band(st), d), st)  # the way round the mechanism uses it
+        r = oriented[band(st)] = orient(r, d)
         if r:
             pairs.append((r["Ea_screen"], r["Ea"]))
         rows.append((i, fmt_rxn(st["reactants"], st["products"])
-                     + (" (used in reverse)" if used.get(band(st)) == "reverse" else ""),
+                     + (" (reverse of the band)" if d == "reverse" else ""),
                      fnum(r.get("Ea_screen", st["Ea"])), fnum(r.get("Ea_neb")),
                      fnum(r.get("Ea_opt", r.get("Ea"))))
                     + ((fnum(r.get("Ea")),) if sp else ())
@@ -2605,6 +2628,50 @@ def cmd_refine(args):
               f"max {np.abs(b - a).max():.3f} eV"
               + (f", rank correlation of Ea {pd.Series(a).corr(pd.Series(b), 'spearman'):.2f}"
                  if len(pairs) > 2 else ""))
+    if args.network:
+        overall_barriers(db, net, oriented, band, args.screen_model, final,
+                         f"{args.model} {method}")
+
+
+def orient(r, direction):
+    """A refined record's barriers for the direction a mechanism uses its band
+    in: reversed, Ea_rev = Ea - dE (from the product end) and -dE."""
+    if not r or direction != "reverse":
+        return r
+    flip = lambda ea, de: None if ea is None or de is None else max(0.0, ea - de)  # noqa: E731
+    dE_opt = r.get("dE_opt", r["dE"])
+    return dict(r, Ea_screen=flip(r["Ea_screen"], r["dE_screen"]),
+                Ea_neb=flip(r.get("Ea_neb"), dE_opt), Ea_opt=flip(r.get("Ea_opt"), dE_opt),
+                Ea=flip(r["Ea"], r["dE"]), dE_screen=-r["dE_screen"], dE=-r["dE"],
+                dE_opt=-dE_opt)
+
+
+def overall_barriers(db, net, oriented, band, screen, final, key):
+    """Rate-limiting step, apparent barrier and largest climb (energetic span) of a stored
+    mechanism, screening vs refined; the refined ones go in its 'networks'
+    record under refined[key]."""
+    grouped = [(st.get("times", 1), st) for st in net["mechanism"]]
+    missing = [i + 1 for i, (_, st) in enumerate(grouped) if not oriented.get(band(st))]
+    section(f"overall barrier of {net['overall']}")
+    if missing:
+        print(f"  step(s) {', '.join(map(str, missing))} not refined yet: no overall barrier")
+        return
+    res = {}
+    for label, ea, de in ((screen, "Ea_screen", "dE_screen"), (final, "Ea", "dE")):
+        g = [(m, oriented[band(st)]) for m, st in grouped]
+        _, peak, span = walk_profile(g, ea, de)
+        i, (_, rls) = max(enumerate(g), key=lambda t: t[1][1][ea])
+        res[label] = {"rate_limiting_step": i + 1, "rate_limiting_Ea": rls[ea],
+                      "apparent_barrier": peak[0], "energetic_span": span[0]}
+    labels = {"rate_limiting_step": "rate-limiting step",
+              "rate_limiting_Ea": "rate-limiting Ea (largest single step)",
+              "apparent_barrier": "apparent barrier (highest point above the start)",
+              "energetic_span": "largest climb (energetic span: from the lowest earlier point)"}
+    table([(lab, *(v[k] if k.endswith("step") else fnum(v[k]) for v in res.values()))
+           for k, lab in labels.items()], ["eV", *res])
+    refined = dict(net.get("refined") or {}, **{key: res[final]})
+    db.table("networks").update({"refined": jsanitize(refined)},
+                                Query().overall == net["overall"])
 
 
 def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,

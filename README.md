@@ -1,14 +1,8 @@
-<div id="toc">
-<img src="./static/ARCS-Kinetics_Logo.png" width="200" align="left" alt="ARC-Kinetics Logo"> 
+<p align="center">
+  <img src="./static/ARCS-Kinetics_Logo.png" width="200" alt="ARCS-Kinetics logo">
+</p>
 
-
-  <ul style="list-style: none">
-    <summary>
-      <h2> <pre>ARCS-Kinetics - Automated Reactions for CO<sub>2</sub> Storage </pre> </h2>
-      <h3> <pre> (with Kinetics) </pre></h3>
-    </summary>
-  </ul>
-</div>
+<h2 align="center">ARCS-Kinetics: Automated Reactions for CO<sub>2</sub> Storage (with Kinetics)</h2>
 
 Version 0.1.0
 
@@ -160,7 +154,7 @@ arcskin refine --sp-model none --ids 0 2                      # these steps, wit
 arcskin refine --model skala-1.1 --ids 0                      # or Skala
 ```
 
-Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). The NEB's images (`--n-images`, default 7; the AIMNet2 band is resampled to this many) are computed in parallel, one process each with an even share of the CPU cores. `--n-images`, `--fmax`, `--neb-steps`, `--ts-fmax` and `--ts-steps` control the two searches. Finally `--sp-model` (default `pyscf:pbe0-d3bj/def2-tzvp`) computes single points at the two ends and the transition state, which give the reported Ea and dE: nearly the larger basis's accuracy for three more calculations per step. That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`.
+Its table puts each step's Ea and dE from both models side by side (from the reactant complex). Below the table are the mean and largest difference in Ea and how well the two models agree on the ordering of the barriers (rank correlation). Steps with radicals use the lower of the band's two spin states at each point. For each step, `--model` relaxes both ends, reruns the NEB starting from the AIMNet2 band (climbing image, loose `--fmax` 0.1) and logs its Ea and dE. Sella then optimises the band's highest image to the saddle point and checks it with that method's Hessian and a relaxation either way (`--no-refine-ts` skips this and keeps the NEB's Ea). The NEB's images (`--n-images`, default 7; the AIMNet2 band is resampled to this many) are computed in parallel, one process each with an even share of the CPU cores. `--n-images`, `--fmax`, `--neb-steps`, `--ts-fmax` and `--ts-steps` control the two searches. Finally `--sp-model` (default `pyscf:pbe0-d3bj/def2-tzvp`) computes single points at the two ends and the transition state, which give the reported Ea and dE: nearly the larger basis's accuracy for three more calculations per step. That is many DFT gradients per step, so pick steps with `--ids` or `--containing`. Results go in the database's `refined` table; finished steps are skipped unless you pass `--redo`. With `--network`, steps the mechanism uses in reverse are shown that way round (Ea from the product end, −dE), and a second table gives the mechanism's rate-limiting step, apparent barrier and largest climb for both models; the refined ones are stored with the mechanism in the `networks` table.
 
 ### Figures
 
@@ -185,6 +179,9 @@ All in eV.
 | --- | --- |
 | `Ea`, `dE` | electronic energies along the NEB, from the packed reactant complex. `Ea` is that of the saddle point refined with [Sella](https://github.com/zadorlab/sella), if it has one imaginary mode and connects the two ends (else the NEB's highest image); `--no-refine-ts` turns this off |
 | `Ea(sep)` | the same barrier from the separated reactants |
+| rate-limiting step | of a mechanism: its step with the highest `Ea` |
+| apparent barrier | of a mechanism: its highest point relative to the starting flask (earlier steps' `dE` plus that step's `Ea`) |
+| largest climb | of a mechanism: the largest climb from any flask state to a later peak (the energetic span); larger than the apparent barrier when the route first falls into a deep intermediate ([Kozuch & Shaik](https://doi.org/10.1021/ar1000956), without the catalytic-cycle term) |
 
 The network search chooses steps by `Ea`.
 
