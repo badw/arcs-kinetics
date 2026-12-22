@@ -2685,16 +2685,18 @@ def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,
     out = lambda kind: os.path.join(directory, f"{name}_{kind}.{fmt}")  # noqa: E731
     os.makedirs(directory, exist_ok=True)
     try:
-        mech = stored_mechanism(db, reaction)
+        rec = stored_mechanism(db, reaction, record=True)
+        mech = rec["mechanism"]
+        start = parse_reaction(rec["overall"])[0] * rec.get("scale", 1)
     except LookupError as e:
         mech = None
         print(f"no energy profile: {e}")
     if mech:
-        plot.profile(mech, out("profile"), db, model)
+        plot.profile(mech, out("profile"), db, model, start=start)
         print(f"energy profile -> {out('profile')}")
         routes = plot.all_routes(db, reaction, model, max_ea, steps,
                                  cutoff=sum(st.get("times", 1) for st in mech) + 2)
-        plot.profile(mech, out("routes"), db, model, routes)
+        plot.profile(mech, out("routes"), db, model, routes, start)
         print(f"all routes     -> {out('routes')} ({len(routes)} found)")
     plot.network(db, out("network"), model, max_ea, mech, steps, unusable)
     print(f"network        -> {out('network')}")

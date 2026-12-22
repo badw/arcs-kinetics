@@ -3,8 +3,8 @@ Figures of a network search, from the database (energies in eV):
 
     profile  : energy profile of the mechanism `arcskin network` found, one
                level per flask state and one peak per step (and the refined
-               barriers from `arcskin refine`, where there are any), each step
-               drawn below the axis
+               barriers from `arcskin refine`, where there are any), the
+               flask's contents drawn above each level
     routes   : the same, behind it in grey every other route from the
                reactants to the products the usable steps allow
     network  : every species (drawn) and step, arrows coloured by Ea, the
@@ -76,70 +76,116 @@ def mol_image(smiles, size=200):
     return None if mol is None else np.asarray(Draw.MolToImage(mol, size=(size, size)))
 
 
-def reaction_image(reactants, products, size=160):
-    """RDKit drawing of reactants -> products (array), or None."""
-    try:
-        rxn = AllChem.ReactionFromSmarts(
-            f"{'.'.join(reactants)}>>{'.'.join(products)}", useSmiles=True)
-        return np.asarray(Draw.ReactionToImage(rxn, subImgSize=(size, size)))
-    except Exception:
+def flask_image(flask, size=90):
+    """RDKit drawing of a flask's contents ({SMILES: count}) side by side, each
+    with its count, or None if a species can't be read."""
+    mols = [Chem.MolFromSmiles(x) or loose_mol(x) for x in flask]
+    if None in mols:
         return None
+    opts = Draw.MolDrawOptions()
+    opts.fixedBondLength, opts.legendFontSize = 24, 20  # the same scale in every flask
+    img = np.asarray(Draw.MolsToGridImage(
+        mols, molsPerRow=len(mols), subImgSize=(size, size), drawOptions=opts,
+        legends=[f"x {n}" if n > 1 else "" for n in flask.values()]))
+    ink = np.argwhere(img[..., :3].min(-1) < 245)  # crop to the drawing
+    (r0, c0), (r1, c1) = ink.min(0), ink.max(0)
+    return img[max(r0 - 4, 0):r1 + 5, max(c0 - 4, 0):c1 + 5]
+
+
+def flasks(start, steps):
+    """The flask ({SMILES: count}) before the first step and after each one;
+    species are matched by skeleton, named by the SMILES first seen."""
+    name = {skeleton(x): x for x in start}
+    flask, out = Counter(skeleton(x) for x in start), []
+    out.append(dict(flask))
+    for st in steps:
+        for x in st["reactants"] + st["products"]:
+            name.setdefault(skeleton(x), x)
+        flask = (flask - Counter(map(skeleton, st["reactants"]))
+                 + Counter(map(skeleton, st["products"])))
+        out.append(dict(flask))
+    return [{name[k]: n for k, n in sorted(f.items())} for f in out]
+
+
+def _hump(x0, x1, y0, y1, n=30):
+    """Half-cosine from (x0, y0) to (x1, y1): flat at both ends."""
+    t = np.linspace(0, 1, n)
+    return x0 + (x1 - x0) * t, y0 + (y1 - y0) * (1 - np.cos(np.pi * t)) / 2
 
 
 def _levels(ax, vals, colour, label=None, numbers=True, lw=2, **kw):
-    """One energy profile: a level per state, a peak (Ea) per step."""
-    level = 0.0
+    """One energy profile: a bar per flask state (at 0, 2, 4, ...) and a curve
+    per step, rising to a peak marked ‡ with its Ea if the step has a barrier.
+    Returns the flask states' levels."""
+    level, dx, out = 0.0, 0.35, [0.0]
     for i, (Ea, dE) in enumerate(vals):
-        x = 2 * i
-        top, end = level + Ea, level + dE
-        ax.plot([x - 0.3, x + 0.3], [level, level], color=colour, lw=lw, **kw)
-        ax.plot([x + 0.3, x + 1, x + 1.7], [level, top, end], color=colour, ls="--",
-                lw=lw / 2, label=label if i == 0 else None, **kw)
-        ax.plot([x + 0.85, x + 1.15], [top, top], color=colour, lw=lw, **kw)
-        if numbers:
-            ax.annotate(f"{Ea:.2f}", (x + 1, top), textcoords="offset points",
-                        xytext=(-14 if label != "refined" else 14, 4), ha="center",
-                        fontsize=8, color=colour)
+        x, top, end = 2 * i, level + Ea, level + dE
+        ax.plot([x - dx, x + dx], [level, level], color=colour, lw=lw * 1.5,
+                solid_capstyle="butt", **kw)
+        if Ea > max(dE, 0.0) + 0.005:  # up to the transition state, then down
+            xs, ys = map(np.concatenate, zip(_hump(x + dx, x + 1, level, top),
+                                             _hump(x + 1, x + 2 - dx, top, end)))
+            if numbers:
+                right = label == "refined"  # screening left of the peak, refined right
+                ax.annotate(f"‡ {Ea:.2f}", (x + 1, top), textcoords="offset points",
+                            xytext=(4 if right else -4, 3), ha="left" if right else "right",
+                            va="bottom", fontsize=8, color=colour)
+        else:
+            xs, ys = _hump(x + dx, x + 2 - dx, level, end)
+        ax.plot(xs, ys, color=colour, lw=lw / 2, label=label if i == 0 else None, **kw)
         level = end
-    ax.plot([2 * len(vals) - 0.3, 2 * len(vals) + 0.3], [level, level], color=colour,
-            lw=lw, **kw)
+        out.append(end)
+    x = 2 * len(vals)
+    ax.plot([x - dx, x + dx], [level, level], color=colour, lw=lw * 1.5,
+            solid_capstyle="butt", **kw)
+    return out
 
 
-def profile(mech, path, db=None, label="screening", routes=()):
-    """Reaction-coordinate diagram of a mechanism (steps repeated `times`), its
-    refined barriers if every step has them, and other `routes` in grey, with
-    each mechanism step drawn below the axis."""
+def profile(mech, path, db=None, label="screening", routes=(), start=None):
+    """Reaction-coordinate diagram of a mechanism (steps repeated `times`) from
+    the flask `start` (default: the first step's reactants), its refined
+    barriers if every step has them and other `routes` in grey; the flask's
+    contents drawn above each level, each step a curve to the next
+    level, its peak marked ‡ if it has a barrier."""
     steps = [st for st in mech for _ in range(st.get("times", 1))]
     sig = lambda r: [(st["source"], str(st["pathway"]), st.get("direction")) for st in r]  # noqa: E731
     routes = [r for r in routes if sig(r) != sig(steps)]
-    width = max([len(steps)] + [len(r) for r in routes])
-    fig, ax = plt.subplots(figsize=(max(6, 2.2 * width), 5.5))
+    width = max([len(steps)] + [len(r) for r in routes]) + 1  # flask states
+    fig, ax = plt.subplots(figsize=(max(6, 2.6 * width), 6))
     for r in routes:
         _levels(ax, [(st["Ea"], st["dE"]) for st in r], "lightgrey", numbers=False,
                 lw=1.2, zorder=1)
-    _levels(ax, [(st["Ea"], st["dE"]) for st in steps], "tab:blue", label)
+    ys = [_levels(ax, [(st["Ea"], st["dE"]) for st in steps], "tab:blue", label)]
     ref = [refined(db, st) for st in steps] if db is not None else []
     if ref and all(ref):
-        _levels(ax, ref, "tab:red", "refined")
+        ys.append(_levels(ax, ref, "tab:red", "refined"))
+    tops = [max(y) for y in zip(*ys)]  # the higher line at each flask state
     if routes:
         ax.plot([], [], color="lightgrey", label=f"other routes ({len(routes)})")
+    ax.plot([], [], " ", label="‡ transition state, Ea (eV)")
+    ax.set_xlim(-0.6, 2 * (width - 1) + 0.6)
     ax.set_xticks([2 * i + 1 for i in range(len(steps))])
-    ax.set_xticklabels([])
-    for i, st in enumerate(steps):
-        img = reaction_image(st["reactants"], st["products"])
+    ax.set_xticklabels([f"step {i + 1}" for i in range(len(steps))], fontsize=9)
+    ax.tick_params(axis="x", length=0)
+    # room above the highest level for its drawing (~a fifth of the axis)
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(lo, max(hi, (max(tops) - 0.22 * lo) / 0.78))
+    slot = fig.get_figwidth() * 0.85 / width * 72  # points per flask state
+    for i, f in enumerate(flasks(start or steps[0]["reactants"], steps)):
+        img = flask_image(f)
         if img is None:
-            ax.annotate(fmt_rxn(st["reactants"], st["products"]), (2 * i + 1, 0),
-                        xycoords=("data", "axes fraction"), xytext=(0, -6),
-                        textcoords="offset points", ha="center", va="top", fontsize=7)
+            ax.annotate(" + ".join(f"{n} {x}" if n > 1 else x for x, n in f.items()),
+                        (2 * i, tops[i]), xytext=(0, 6), textcoords="offset points",
+                        ha="center", va="bottom", fontsize=7)
             continue
         ax.add_artist(AnnotationBbox(
-            OffsetImage(img, zoom=min(0.5, 1.9 * 72 / img.shape[1])), (2 * i + 1, 0),
-            xycoords=("data", "axes fraction"), box_alignment=(0.5, 1.1),
-            frameon=False, annotation_clip=False))
+            OffsetImage(img, zoom=min(0.6, 0.7 * slot / img.shape[1])), (2 * i, tops[i]),
+            xybox=(0, 4), boxcoords="offset points", box_alignment=(0.5, 0),
+            frameon=False, zorder=1.5))  # hides grey routes, under the mechanism
     ax.set_ylabel("energy relative to the start (eV)")
     ax.axhline(0, color="grey", lw=0.5)
-    ax.legend(frameon=False)
-    fig.subplots_adjust(bottom=0.15, left=0.12, right=0.97, top=0.97)
+    ax.legend(frameon=False, fontsize=9)
+    fig.subplots_adjust(bottom=0.08, left=0.12, right=0.97, top=0.97)
     fig.savefig(path, dpi=200)
     plt.close(fig)
 

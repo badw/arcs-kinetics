@@ -166,7 +166,7 @@ arcskin plot "2 [N]=O + O=O -> 2 [O]N=O" --max-ea 1.0 --format pdf
 
 | file | shows |
 | --- | --- |
-| `<reaction>_profile.png` | energy profile of the mechanism found: one level per flask state, one peak (Ea) per step, each step drawn below the axis; refined barriers from `arcskin refine` as a second line |
+| `<reaction>_profile.png` | energy profile of the mechanism found: a bar per flask state, with what is in the flask drawn above it, and a curve per step to the next one, peaking at the transition state (marked ‡ with its Ea) if the step has a barrier; refined barriers from `arcskin refine` as a second line |
 | `<reaction>_routes.png` | the same, with every other route from the reactants to the products that the usable steps allow in grey behind it (up to two steps longer than the mechanism) |
 | `<reaction>_network.png` | every species (as a structure drawing) and step connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
 | `<reaction>_barriers.png` | Ea of every usable step, screening model next to refined |
