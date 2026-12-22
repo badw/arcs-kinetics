@@ -43,7 +43,9 @@ dependencies = [
         'monty',#==2024.2.26',
         'pytest',
         'deprecated',
-        'tinydb'
+        'tinydb',
+        'networkx',
+        'sumo'
 ]
 
 [project.scripts]

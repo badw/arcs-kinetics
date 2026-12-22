@@ -2609,8 +2609,9 @@ def cmd_refine(args):
 
 def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,
                 steps="best", unusable=True, fmt="png"):
-    """Energy profile of the mechanism found, map of every step and bar chart of
-    the barriers, as <directory>/<reaction>_{profile,network,barriers}.<fmt>."""
+    """Energy profile of the mechanism found (alone, and with every other route
+    in grey), map of every step and bar chart of the barriers, as
+    <directory>/<reaction>_{profile,routes,network,barriers}.<fmt>."""
     from arcskin import plot
 
     name = reaction_slug(*parse_reaction(reaction))
@@ -2624,6 +2625,10 @@ def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,
     if mech:
         plot.profile(mech, out("profile"), db, model)
         print(f"energy profile -> {out('profile')}")
+        routes = plot.all_routes(db, reaction, model, max_ea, steps,
+                                 cutoff=sum(st.get("times", 1) for st in mech) + 2)
+        plot.profile(mech, out("routes"), db, model, routes)
+        print(f"all routes     -> {out('routes')} ({len(routes)} found)")
     plot.network(db, out("network"), model, max_ea, mech, steps, unusable)
     print(f"network        -> {out('network')}")
     plot.barriers(db, out("barriers"), model, max_ea, steps, model)

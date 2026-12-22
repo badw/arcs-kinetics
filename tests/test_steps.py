@@ -28,5 +28,5 @@ def test_plot(tmp_path):
     db.close()
     cli.main(["--db", str(tmp_path / "db.json"), "plot", "2 [N]=O + O=O -> 2 [O]N=O",
               "--dir", str(tmp_path)])
-    for kind in ("profile", "network", "barriers"):
+    for kind in ("profile", "routes", "network", "barriers"):
         assert (tmp_path / f"2N_O+O_O_to_2O_N_O_{kind}.png").stat().st_size > 0

@@ -164,7 +164,7 @@ Its table puts each step's Ea and dE from both models side by side (from the rea
 
 ### Figures
 
-`arcskin network` ends by writing three figures next to its log (`--no-plot` turns this off); `arcskin plot` draws them again from the database at any time:
+`arcskin network` ends by writing four figures next to its log (`--no-plot` turns this off); `arcskin plot` draws them again from the database at any time:
 
 ```
 arcskin plot "2 [N]=O + O=O -> 2 [O]N=O" --max-ea 1.0 --format pdf
@@ -172,8 +172,9 @@ arcskin plot "2 [N]=O + O=O -> 2 [O]N=O" --max-ea 1.0 --format pdf
 
 | file | shows |
 | --- | --- |
-| `<reaction>_profile.png` | energy profile of the mechanism found: one level per flask state, one peak (Ea) per step; refined barriers from `arcskin refine` as a second line |
-| `<reaction>_network.png` | every species and step connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
+| `<reaction>_profile.png` | energy profile of the mechanism found: one level per flask state, one peak (Ea) per step, each step drawn below the axis; refined barriers from `arcskin refine` as a second line |
+| `<reaction>_routes.png` | the same, with every other route from the reactants to the products that the usable steps allow in grey behind it (up to two steps longer than the mechanism) |
+| `<reaction>_network.png` | every species (as a structure drawing) and step connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
 | `<reaction>_barriers.png` | Ea of every usable step, screening model next to refined |
 
 ### Energies reported
