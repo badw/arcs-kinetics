@@ -124,6 +124,32 @@ def _hump(x0, x1, y0, y1, n=30):
     return x0 + (x1 - x0) * t, y0 + (y1 - y0) * (1 - np.cos(np.pi * t)) / 2
 
 
+def _climb(ax, vals, colour, dx=0.0):
+    """Arrow for a profile's overall barrier: the largest climb from a level to
+    a later peak (the energetic span; a barrierless uphill step peaks at its
+    end), labelled with its height."""
+    level, low, best = 0.0, (0.0, 0.0), None  # low: (x, y)
+    for i, (Ea, dE) in enumerate(vals):
+        x = 2 * i
+        if level < low[1]:
+            low = (x, level)
+        barrier = Ea > max(dE, 0.0) + 0.005
+        top = (x + 1, level + Ea) if barrier else (x + 2, level + max(dE, 0.0))
+        if best is None or top[1] - low[1] > best[0]:
+            best = (top[1] - low[1], low, top)
+        level += dE
+    climb, (x0, y0), (x1, y1) = best
+    if climb < 0.005:
+        return
+    x1 += dx
+    ax.plot([x0, x1], [y0, y0], color=colour, lw=0.8, ls=":")
+    ax.annotate("", (x1, y1), (x1, y0), arrowprops={"arrowstyle": "<->", "color": colour,
+                                                    "lw": 1, "shrinkA": 0, "shrinkB": 0})
+    ax.annotate(f"overall {climb:.2f}", (x1, (y0 + y1) / 2), textcoords="offset points",
+                xytext=(4, 0), ha="left", va="center", fontsize=8, color=colour,
+                rotation=90)
+
+
 def _levels(ax, vals, colour, label=None, numbers=True, lw=2, **kw):
     """One energy profile: a bar per flask state (at 0, 2, 4, ...) and a curve
     per step, rising to a peak marked ‡ with its Ea if the step has a barrier.
@@ -157,7 +183,8 @@ def profile(mech, path, db=None, label="screening", routes=(), start=None):
     the flask `start` (default: the first step's reactants), its refined
     barriers if every step has them and other `routes` in grey; the flask's
     contents drawn above each level, each step a curve to the next
-    level, its peak marked ‡ if it has a barrier."""
+    level, its peak marked ‡ if it has a barrier, and an arrow for the overall
+    barrier (largest climb)."""
     steps = [st for st in mech for _ in range(st.get("times", 1))]
     sig = lambda r: [(st["source"], str(st["pathway"]), st.get("direction")) for st in r]  # noqa: E731
     routes = [r for r in routes if sig(r) != sig(steps)]
@@ -166,14 +193,17 @@ def profile(mech, path, db=None, label="screening", routes=(), start=None):
     for r in routes:
         _levels(ax, [(st["Ea"], st["dE"]) for st in r], "lightgrey", numbers=False,
                 lw=1.2, zorder=1)
-    ys = [_levels(ax, [(st["Ea"], st["dE"]) for st in steps], "tab:blue", label)]
+    vals = [(st["Ea"], st["dE"]) for st in steps]
+    ys = [_levels(ax, vals, "tab:blue", label)]
+    _climb(ax, vals, "tab:blue")
     ref = [refined(db, st) for st in steps] if db is not None else []
     if ref and all(ref):
         ys.append(_levels(ax, ref, "tab:red", "refined"))
+        _climb(ax, ref, "tab:red", dx=0.25)
     tops = [max(y) for y in zip(*ys)]  # the higher line at each flask state
     if routes:
         ax.plot([], [], color="lightgrey", label=f"other routes ({len(routes)})")
-    ax.plot([], [], " ", label="‡ transition state, Ea (eV)")
+    ax.plot([], [], " ", label="‡ transition state, Ea (eV)\narrow: overall barrier (largest climb)")
     ax.set_xlim(-0.6, 2 * (width - 1) + 0.6)
     ax.set_xticks([2 * i + 1 for i in range(len(steps))])
     ax.set_xticklabels([f"step {i + 1}" for i in range(len(steps))], fontsize=9)

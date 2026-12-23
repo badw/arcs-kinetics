@@ -168,7 +168,7 @@ A step can occur during the reaction if all its reactants can be in the flask at
 
 | file | shows |
 | --- | --- |
-| `<reaction>_profile.png` | energy profile of the mechanism found: a bar per flask state, with what is in the flask drawn above it, and a curve per step to the next one, peaking at the transition state (marked ‡ with its Ea) if the step has a barrier; refined barriers from `arcskin refine` as a second line |
+| `<reaction>_profile.png` | energy profile of the mechanism found: a bar per flask state, with what is in the flask drawn above it, and a curve per step to the next one, peaking at the transition state (marked ‡ with its Ea) if the step has a barrier, and an arrow for the overall barrier: the largest climb from any level up to a later peak; refined barriers from `arcskin refine` as a second line |
 | `<reaction>_routes.png` | the same, with every other route from the reactants to the products that the usable steps allow in grey behind it (up to two steps longer than the mechanism) |
 | `<reaction>_network.png` | every species (as a structure drawing; the reactants framed orange, the products green) and step that can occur during the reaction, connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
 | `<reaction>_barriers.png` | Ea of every usable step that can occur during the reaction, screening model next to refined |
