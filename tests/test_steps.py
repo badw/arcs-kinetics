@@ -15,6 +15,21 @@ def test_reverse_step_is_usable(tmp_path):
     assert rev["problem"] == "" and rev["Ea"] == pytest.approx(0.077)
 
 
+def test_spectator_step_is_rejected(tmp_path):
+    """N2O4 + NO2 -> 3 NO2 is N2O4 -> 2 NO2 with NO2 looking on: not used, and
+    not proposed from the overall equation N2O5 + NO -> 3 NO2."""
+    db = TinyDB(tmp_path / "db.json")
+    cli.save(db, "N2O4.NO2", status="complete", model="m", neb=[{
+        "pathway": 0, "reactants": ["O=N(=O)N(=O)=O", "[O]N=O"], "products": ["[O]N=O"] * 3,
+        "Ea": 0.581, "dE": 0.581, "sane": True, "kind": "barrier"}])
+    (st,) = cli.all_steps(db, 1.0)
+    assert st["problem"].startswith("spectator")
+    flask = cli._fkey(cli.Counter({cli.skeleton("O=N(=O)N(=O)=O"): 1, cli.skeleton("[O]N=O"): 1}))
+    name = {cli.skeleton(x): x for x in ("O=N(=O)N(=O)=O", "[O]N=O")}
+    goal = cli.Counter({cli.skeleton("[O]N=O"): 3})
+    assert cli.proposals(db, {flask: 1}, goal, name, "m") == []
+
+
 def test_plot(tmp_path):
     """arcskin plot writes the profile, network map and barrier chart."""
     db = TinyDB(tmp_path / "db.json")

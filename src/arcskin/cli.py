@@ -959,8 +959,13 @@ def all_steps(db, max_ea, keep="best", ea_tol=0.1, model=None, weak_max=None,
             if not st["problem"]:
                 try:
                     ra, pa = atom_counts(st["reactants"]), atom_counts(st["products"])
+                    both = (Counter(map(skeleton, st["reactants"]))
+                            & Counter(map(skeleton, st["products"])))
                     if ra != pa:
                         st["problem"] = "atoms don't balance"
+                    elif both:  # e.g. N2O4 + NO2 -> 3 NO2 is N2O4 -> 2 NO2
+                        st["problem"] = (f"spectator: {', '.join(sorted(both))} on both "
+                                         "sides")
                 except ValueError as err:
                     st["problem"] = str(err)
             new = [st]
@@ -1287,8 +1292,8 @@ def proposals(db, depth, goal, name, model):
             need = goal - rest
             reac = [name[a], name[b]]
             prod = [name[k] for k, v in sorted(need.items()) for _ in range(v)]
-            if not prod or Counter([a, b]) == need:
-                continue
+            if not prod or Counter([a, b]) & need:
+                continue  # a reactant among the products: only a spectator
             try:
                 if atom_counts(reac) != atom_counts(prod):
                     continue
