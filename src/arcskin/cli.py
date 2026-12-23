@@ -2698,9 +2698,11 @@ def write_plots(db, reaction, directory=".", model=DEFAULT_MODEL, max_ea=1.0,
                                  cutoff=sum(st.get("times", 1) for st in mech) + 2)
         plot.profile(mech, out("routes"), db, model, routes, start)
         print(f"all routes     -> {out('routes')} ({len(routes)} found)")
-    plot.network(db, out("network"), model, max_ea, mech, steps, unusable)
+    species = plot.relevant_species(db, reaction, model, max_ea, steps)
+    plot.network(db, out("network"), model, max_ea, mech, steps, unusable, species,
+                 reaction)
     print(f"network        -> {out('network')}")
-    plot.barriers(db, out("barriers"), model, max_ea, steps, model)
+    plot.barriers(db, out("barriers"), model, max_ea, steps, model, species)
     print(f"barriers       -> {out('barriers')}")
 
 

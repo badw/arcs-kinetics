@@ -45,10 +45,9 @@ def refined(db, st):
     return (max(Ea - dE, 0.0), -dE) if st.get("direction") == "reverse" else (Ea, dE)
 
 
-def all_routes(db, reaction, model, max_ea, keep="best", cutoff=6, limit=200,
-               max_states=5000):
-    """Routes (lists of steps) from the reactants to the products with the steps
-    a network search may use, at most `cutoff` steps long (at most `limit`)."""
+def _flask_graph(db, reaction, model, max_ea, keep="best", max_states=5000):
+    """Every flask state reachable from the reaction's reactants with the steps
+    a network search may use: (graph of states, start, states, goal)."""
     reac, prod = parse_reaction(reaction)
     start, goal = Counter(map(skeleton, reac)), Counter(map(skeleton, prod))
     steps = flask_steps(reasonable_steps(db, max_ea, keep, model=model,
@@ -65,6 +64,18 @@ def all_routes(db, reaction, model, max_ea, keep="best", cutoff=6, limit=200,
                 if nk not in seen:
                     seen.add(nk)
                     todo.append(nk)
+    return G, s0, seen, goal
+
+
+def relevant_species(db, reaction, model, max_ea, keep="best"):
+    """Skeletons of every species that can be in the flask during `reaction`."""
+    return {x for k in _flask_graph(db, reaction, model, max_ea, keep)[2] for x, _ in k}
+
+
+def all_routes(db, reaction, model, max_ea, keep="best", cutoff=6, limit=200):
+    """Routes (lists of steps) from the reactants to the products with the steps
+    a network search may use, at most `cutoff` steps long (at most `limit`)."""
+    G, s0, seen, goal = _flask_graph(db, reaction, model, max_ea, keep)
     goals = [k for k in seen if all(dict(k).get(g, 0) >= v for g, v in goal.items())]
     paths = nx.all_simple_edge_paths(G, s0, goals, cutoff=cutoff) if goals else []
     return [[G.edges[e]["step"] for e in path] for path in islice(paths, limit)]
@@ -190,25 +201,46 @@ def profile(mech, path, db=None, label="screening", routes=(), start=None):
     plt.close(fig)
 
 
-def network(db, path, model, max_ea, mech=None, keep="best", unusable=True):
-    """Species graph of every step; arrows coloured by Ea (the mechanism's thick,
-    unusable ones dashed grey). With a mechanism, only the species connected to
-    it are drawn."""
-    S = species_graph(reaction_graph(db, model=model, keep=keep,
-                                     max_ea=math.inf if unusable else max_ea,
-                                     include_unusable=unusable))
+def network(db, path, model, max_ea, mech=None, keep="best", unusable=True,
+            species=None, reaction=None):
+    """Species graph of every step (with `species`, only steps whose reactants
+    are all among them); arrows coloured by Ea (the mechanism's thick, unusable
+    ones dashed grey). With a mechanism, only the species connected to it are
+    drawn. With `reaction`, its reactants and products are framed in colour."""
+    roles = {}  # skeleton -> frame colour
+    if reaction:
+        reac, prod = parse_reaction(reaction)
+        roles = {**{skeleton(x): "tab:green" for x in prod},
+                 **{skeleton(x): "tab:orange" for x in reac}}
+    G = reaction_graph(db, model=model, keep=keep, include_unusable=unusable,
+                       max_ea=math.inf if unusable else max_ea)
+    if species is not None:
+        G.remove_nodes_from([n for n, d in list(G.nodes(data=True)) if d["kind"] == "reaction"
+                             and not set(G.predecessors(n)) <= species])
+    S = species_graph(G)
+    S.remove_nodes_from(list(nx.isolates(S)))
     used = {(skeleton(a), skeleton(c)) for st in mech or []
             for a in st["reactants"] for c in st["products"]}
     if used:
         keep_nodes = {n for c in nx.weakly_connected_components(S)
                       if c & {a for a, _ in used} for n in c}
         S = S.subgraph(keep_nodes).copy()
-    pos = (nx.kamada_kawai_layout(S) if len(S) > 2 and nx.is_weakly_connected(S)
-           else nx.spring_layout(S, seed=0))
-    fig, ax = plt.subplots(figsize=(10, 8))
+    # ForceAtlas2 keeps nodes apart (also across disconnected parts); the figure
+    # grows with the number of species and each drawing is sized to the closest
+    # pair of nodes, so none overlap
+    pos = nx.forceatlas2_layout(S.to_undirected(), node_size=dict.fromkeys(S, 1.0),
+                                seed=0, max_iter=1000) if len(S) > 1 else {n: np.zeros(2) for n in S}
+    side = max(8.0, 2.2 * math.sqrt(len(S)))  # inches
+    P = np.array(list(pos.values()) or [[0.0, 0.0]])  # (no steps: an empty map)
+    span = max(np.ptp(P, 0).max(), 1e-9) * 1.15  # data range incl. margins
+    gap = (min(np.linalg.norm(P[i] - P[j]) for i in range(len(P)) for j in range(i))
+           if len(P) > 1 else span)
+    box = min(1.1, 0.8 * gap / span * side * 0.85)  # inches per drawing
+    fig, ax = plt.subplots(figsize=(side + 2, side))
     cmap, norm = plt.cm.viridis, plt.Normalize(0, max_ea)
     ok = {(u, v): d["usable"] and d["Ea"] <= max_ea for u, v, d in S.edges(data=True)}
-    style = dict(ax=ax, connectionstyle="arc3,rad=0.12", node_size=3500, arrowsize=12)
+    style = dict(ax=ax, connectionstyle="arc3,rad=0.12", node_size=(box * 72) ** 2,
+                 arrowsize=12)
     for u, v, d in S.edges(data=True):
         nx.draw_networkx_edges(
             S, pos, [(u, v)], edge_color=[cmap(norm(d["Ea"])) if ok[u, v] else "lightgrey"],
@@ -223,12 +255,24 @@ def network(db, path, model, max_ea, mech=None, keep="best", unusable=True):
     for n, d in S.nodes(data=True):  # each species drawn, SMILES underneath
         img = mol_image(d["smiles"], 300)
         if img is not None:
-            ax.add_artist(AnnotationBbox(OffsetImage(img, zoom=0.18), pos[n],
-                                         bboxprops={"boxstyle": "round", "ec": "k"}))
+            ec = roles.get(n, "k")
+            ax.add_artist(AnnotationBbox(OffsetImage(img, zoom=0.8 * box * 72 / 300),
+                                         pos[n], pad=0.1,
+                                         bboxprops={"boxstyle": "round", "ec": ec,
+                                                    "lw": 3 if n in roles else 1}))
         ax.annotate(d["smiles"], pos[n], textcoords="offset points",
-                    xytext=(0, -32 if img is not None else 0), ha="center",
-                    va="center", fontsize=6, bbox={"fc": "white", "ec": "none",
-                                                   "alpha": 0.8, "pad": 0.5})
+                    xytext=(0, -0.5 * box * 72 if img is not None else 0), ha="center",
+                    va="center", fontsize=min(7, 6 * box), bbox={"fc": "white", "ec": "none",
+                                                                 "alpha": 0.8, "pad": 0.5})
+    if roles:
+        from matplotlib.patches import Patch
+        ax.legend(handles=[Patch(fc="white", ec=c, lw=3, label=lab) for c, lab in
+                           (("tab:orange", "reactant"), ("tab:green", "product"))],
+                  loc="upper left", frameon=False, fontsize=9)
+    mid = (P.max(0) + P.min(0)) / 2
+    ax.set_xlim(mid[0] - span / 2, mid[0] + span / 2)
+    ax.set_ylim(mid[1] - span / 2, mid[1] + span / 2)
+    ax.set_aspect("equal")
     fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6,
                  label="Ea (eV)")
     ax.set_title(f"Ea of each step (eV); thick: mechanism; dashed grey: not usable "
@@ -239,18 +283,20 @@ def network(db, path, model, max_ea, mech=None, keep="best", unusable=True):
     plt.close(fig)
 
 
-def barriers(db, path, model, max_ea, keep="best", label="screening"):
-    """Horizontal bars: Ea of every usable step (forward), refined alongside."""
+def barriers(db, path, model, max_ea, keep="best", label="screening", species=None):
+    """Horizontal bars: Ea of every usable step (forward; with `species`, only
+    steps whose reactants are all among them), refined alongside."""
     steps = [st for st in all_steps(db, max_ea, keep=keep, model=model)
-             if not st["problem"]]
+             if not st["problem"] and (species is None
+                                       or {skeleton(x) for x in st["reactants"]} <= species)]
     steps.sort(key=lambda st: st["Ea"])
     ref = [refined(db, st) for st in steps]
     y = np.arange(len(steps))
     fig, ax = plt.subplots(figsize=(8, max(3, 0.35 * len(steps) + 1)))
-    ax.barh(y - 0.2, [st["Ea"] for st in steps], 0.4, label=label, color="C0")
+    ax.barh(y - 0.2, [st["Ea"] for st in steps], 0.4, label=label, color="tab:blue")
     if any(ref):
         ax.barh(y + 0.2, [r[0] if r else np.nan for r in ref], 0.4, label="refined",
-                color="C3")
+                color="tab:red")
     ax.set_yticks(y)
     ax.set_yticklabels([fmt_rxn(st["reactants"], st["products"]) for st in steps],
                        fontsize=7)

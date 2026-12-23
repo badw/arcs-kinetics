@@ -164,12 +164,14 @@ Its table puts each step's Ea and dE from both models side by side (from the rea
 arcskin plot "2 [N]=O + O=O -> 2 [O]N=O" --max-ea 1.0 --format pdf
 ```
 
+A step can occur during the reaction if all its reactants can be in the flask at some point, starting from the reaction's reactants and using the usable steps. Steps from other searches in the same database, such as NO2 chemistry when plotting 2 O3 -> 3 O2, are left out.
+
 | file | shows |
 | --- | --- |
 | `<reaction>_profile.png` | energy profile of the mechanism found: a bar per flask state, with what is in the flask drawn above it, and a curve per step to the next one, peaking at the transition state (marked ‡ with its Ea) if the step has a barrier; refined barriers from `arcskin refine` as a second line |
 | `<reaction>_routes.png` | the same, with every other route from the reactants to the products that the usable steps allow in grey behind it (up to two steps longer than the mechanism) |
-| `<reaction>_network.png` | every species (as a structure drawing) and step connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
-| `<reaction>_barriers.png` | Ea of every usable step, screening model next to refined |
+| `<reaction>_network.png` | every species (as a structure drawing; the reactants framed orange, the products green) and step that can occur during the reaction, connected to the mechanism, arrows coloured and labelled by Ea; the mechanism thick, steps the search can't use (Ea > `--max-ea`, failed checks) dashed grey (`--usable-only` leaves them out) |
+| `<reaction>_barriers.png` | Ea of every usable step that can occur during the reaction, screening model next to refined |
 
 ### Energies reported
 
